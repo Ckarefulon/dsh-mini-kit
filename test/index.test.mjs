@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -33,12 +33,12 @@ test('the exported schema covers every default, so a profile edit and the fallba
   }
 })
 
-test('apply registers two tools, one command, and the resume hook', () => {
+test('apply registers three tools, one command, and the resume hook', () => {
   const fake = createFakeContext({ sessions: [] })
-  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-apply-'), autoResume: true, resumeDelayMs: 5 })
+  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-apply-'), autoResume: true, resumeDelayMs: 5, snapshotEnabled: false })
   assert.deepEqual(
     fake.tools.map((tool) => tool.name),
-    ['list_running_sessions', 'restart_dsh'],
+    ['list_running_sessions', 'restart_dsh', 'session_backups'],
   )
   assert.deepEqual(
     fake.commands.map((command) => command.name),
@@ -49,8 +49,23 @@ test('apply registers two tools, one command, and the resume hook', () => {
 
 test('autoResume false installs no resume hook', () => {
   const fake = createFakeContext({ sessions: [] })
-  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-noresume-'), autoResume: false })
+  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-noresume-'), autoResume: false, snapshotEnabled: false })
   assert.equal(fake.effects.length, 2)
+})
+
+test('snapshotEnabled adds exactly one effect and does no file work on activation', () => {
+  const dir = stateDir('dsh-mini-kit-snap-arm-')
+  const fake = createFakeContext({ sessions: [] })
+  apply(fake.ctx, {
+    stateDir: dir,
+    autoResume: false,
+    // A long delay proves activation only arms a timer: nothing may appear on
+    // disk before it fires, which is what keeps boot cheap.
+    snapshotInitialDelayMs: 60000,
+    snapshotHome: join(dir, 'home'),
+  })
+  assert.equal(fake.effects.length, 3)
+  assert.equal(existsSync(join(dir, 'snapshots')), false)
 })
 
 test('a marker from the previous process reseeds the follow-up prompt', async () => {
@@ -68,6 +83,11 @@ test('a marker from the previous process reseeds the follow-up prompt', async ()
   assert.equal(fake.followups[0].id, 's1')
   assert.deepEqual(fake.followups[0].content, [{ type: 'text', text: 'keep going' }])
   assert.deepEqual(fake.followups[0].source, { kind: 'dsh-mini-kit' })
+  // The session log rejects a user message without an id and a role, so the
+  // resume prompt has to carry both.
+  assert.equal(fake.followups[0].role, 'user')
+  assert.equal(typeof fake.followups[0].messageId, 'string')
+  assert.notEqual(fake.followups[0].messageId, '')
 
   // The marker is consumed exactly once, so a later boot has nothing to resume.
   assert.equal(createMarker({ stateDir: dir }).read(), null)

@@ -13,6 +13,9 @@ import { createFakeContext } from './helpers.mjs'
 
 const NO_PARAMETER_TOOLS = ['list_running_sessions', 'restart_dsh']
 
+/** Tools that take arguments, checked separately because their schema is not empty. */
+const PARAMETER_TOOLS = ['session_backups']
+
 /**
  * @param {object} [options]
  * @param {Array<object>} [options.sessions]
@@ -52,14 +55,16 @@ test('both tools are one line, take no parameters, and return text', () => {
   const { fake } = setup()
   assert.deepEqual(
     fake.tools.map((tool) => tool.name),
-    NO_PARAMETER_TOOLS,
+    [...NO_PARAMETER_TOOLS, ...PARAMETER_TOOLS],
   )
   for (const tool of fake.tools) {
     assert.equal(tool.description.includes('\n'), false, `${tool.name} description must be one line`)
     assert.ok(tool.description.length <= 90, `${tool.name} description is too long to be free: ${tool.description.length}`)
-    assert.deepEqual(tool.parameters, { type: 'object', properties: {}, additionalProperties: false })
     assert.deepEqual(tool.output.schema, { type: 'string' })
     assert.deepEqual(tool.output.render({}, 'hi'), [{ type: 'text', text: 'hi' }])
+  }
+  for (const tool of fake.tools.filter((entry) => NO_PARAMETER_TOOLS.includes(entry.name))) {
+    assert.deepEqual(tool.parameters, { type: 'object', properties: {}, additionalProperties: false })
   }
 })
 

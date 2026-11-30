@@ -48,7 +48,7 @@ export function createFakeContext(options = {}) {
   const sessionById = new Map()
   /** @type {string[]} */
   const cancels = []
-  /** @type {Array<{ id: string, content: unknown, source: unknown }>} */
+  /** @type {Array<{ id: string, content: unknown, source: unknown, role: unknown, messageId: unknown }>} */
   const followups = []
   /** @type {Array<() => void>} */
   const disposers = []
@@ -74,7 +74,13 @@ export function createFakeContext(options = {}) {
         return Promise.resolve()
       },
       followup(payload) {
-        followups.push({ id: spec.id, content: payload?.content, source: payload?.source })
+        followups.push({
+          id: spec.id,
+          content: payload?.content,
+          source: payload?.source,
+          role: payload?.role,
+          messageId: payload?.id,
+        })
       },
     })
   }
