@@ -245,6 +245,26 @@ test('the copy follows the active language, and an absent locale service still d
   assert.match(fallback, /Restart DSH/u)
 })
 
+test('a settled call with output is expandable, and a host-supplied disclosure drives it', () => {
+  const { rows } = install()
+  let toggled = 0
+  const tree = rows.get('list_running_sessions').render({
+    toolName: 'list_running_sessions',
+    phase: 'result',
+    block: settledCall('list_running_sessions', '2 running session(s):\n- Alpha / Fix the login page'),
+    useDisclosure: () => ({ expanded: true, setExpanded() {}, toggle() { toggled += 1 } }),
+  })
+  const [row] = findBy(tree, (node) => node.props?.['data-expandable'] !== undefined)
+  assert.ok(row, 'a row with output must be expandable')
+  assert.equal(row.props['aria-expanded'], true)
+  row.props.onClick()
+  assert.equal(toggled, 1, 'the slot hook must own the open state')
+  // Expanded, the body carries the whole recorded text, not just the summary line.
+  const body = findBy(tree, (node) => node.props?.['data-tool-output'] !== undefined)
+  assert.equal(body.length, 1)
+  assert.equal(textOf(body[0]), '2 running session(s):\n- Alpha / Fix the login page')
+})
+
 test('a completed call with no text offers no disclosure, so nothing opens onto nothing', () => {
   const { rows } = install()
   const tree = rows.get('list_running_sessions').render({

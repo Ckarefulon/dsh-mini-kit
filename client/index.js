@@ -186,14 +186,32 @@ window.__ModuleLoader__.load({
      * @param {object} props - keyed tool-call owner props plus the injected `ctx`.
      * @returns {object} the row element.
      */
+    /**
+     * Stand-in for the slot's disclosure hook.
+     *
+     * The owner props supply their own hook, whose state resets when the enclosing
+     * Turn collapses; this one only covers a host that omits it. Choosing between
+     * them is safe as a hook because both call exactly one `useState` and the choice
+     * never changes for a given row.
+     */
+    function useOwnDisclosure() {
+      const [expanded, setExpanded] = React.useState(false)
+      return {
+        expanded,
+        setExpanded,
+        toggle: () => setExpanded((value) => !value),
+      }
+    }
+
     function MiniKitRow(props) {
       const { toolName, block, ctx } = props
       const copy = ROWS[toolName] ?? { title: null, description: null }
       const state = stateOf(block)
       const output = resultText(block)
-      const [expanded, setExpanded] = React.useState(false)
+      const useDisclosure = typeof props.useDisclosure === 'function' ? props.useDisclosure : useOwnDisclosure
+      const disclosure = useDisclosure()
       const expandable = output !== null
-      const open = expanded && expandable
+      const open = disclosure.expanded && expandable
 
       const locale = ctx?.get?.('locale')
       let lang = 'en'
@@ -221,7 +239,7 @@ window.__ModuleLoader__.load({
           : 'inherit'
 
       const toggle = () => {
-        if (expandable) setExpanded((value) => !value)
+        if (expandable) disclosure.toggle()
       }
       const onKeyDown = (event) => {
         if (!expandable || (event.key !== 'Enter' && event.key !== ' ')) return
