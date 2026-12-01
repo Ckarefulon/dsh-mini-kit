@@ -1,12 +1,13 @@
 # dsh-mini-kit — loader rows.
 #
-# One host-only row. There is no `dsh.client` declaration in package.json, so
-# nothing of this package loads in the browser: the two capabilities are a Tool
-# the model calls and a slash command the composer runs, both served by this row.
+# One host-only row. The package also declares `dsh.client`, so its browser half
+# loads beside this row; that half only draws our tool calls as titled rows with
+# an explanation, and every capability it presents lives here, in the Host.
 #
 # `id` must equal the package name: the profile's own patch layer keys the row
 # by it, so a rename here would shadow a user's saved config instead of
-# inheriting it.
+# inheriting it. The client bundle registers under the same id, so this name is
+# also the module identity the page loads.
 #
 # `config` is deliberately absent. Every field has a default, and writing values
 # in this package would shadow whatever the user later edits in their profile

@@ -33,12 +33,12 @@ test('the exported schema covers every default, so a profile edit and the fallba
   }
 })
 
-test('apply registers three tools, one command, and the resume hook', () => {
+test('apply registers two tools, one command, and the resume hook', () => {
   const fake = createFakeContext({ sessions: [] })
   apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-apply-'), autoResume: true, resumeDelayMs: 5, snapshotEnabled: false })
   assert.deepEqual(
     fake.tools.map((tool) => tool.name),
-    ['list_running_sessions', 'restart_dsh', 'session_backups'],
+    ['list_running_sessions', 'restart_dsh'],
   )
   assert.deepEqual(
     fake.commands.map((command) => command.name),

@@ -1,7 +1,6 @@
 {
   "meta": {
     "title": "Mini Kit",
-    "description": "Restart the app and continue the sessions that were running, and list what is running now.",
-    "detail": "docs/DETAIL.md"
+    "description": "A growing set of small controls over DSH itself: restart and continue working sessions, see what is running now, and keep rolling snapshots of the session store."
   }
 }

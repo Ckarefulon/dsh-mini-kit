@@ -11,10 +11,10 @@ import { createSessionIndex } from '../lib/sessions.js'
 import { registerTools } from '../lib/tools.js'
 import { createFakeContext } from './helpers.mjs'
 
-const NO_PARAMETER_TOOLS = ['list_running_sessions', 'restart_dsh']
+const TOOL_NAMES = ['list_running_sessions', 'restart_dsh']
 
-/** Tools that take arguments, checked separately because their schema is not empty. */
-const PARAMETER_TOOLS = ['session_backups']
+/** Row category each tool declares, so one special-cased tool cannot slip in silently. */
+const TOOL_KINDS = { list_running_sessions: 'read', restart_dsh: 'execute' }
 
 /**
  * @param {object} [options]
@@ -55,16 +55,29 @@ test('both tools are one line, take no parameters, and return text', () => {
   const { fake } = setup()
   assert.deepEqual(
     fake.tools.map((tool) => tool.name),
-    [...NO_PARAMETER_TOOLS, ...PARAMETER_TOOLS],
+    TOOL_NAMES,
   )
   for (const tool of fake.tools) {
     assert.equal(tool.description.includes('\n'), false, `${tool.name} description must be one line`)
     assert.ok(tool.description.length <= 90, `${tool.name} description is too long to be free: ${tool.description.length}`)
     assert.deepEqual(tool.output.schema, { type: 'string' })
     assert.deepEqual(tool.output.render({}, 'hi'), [{ type: 'text', text: 'hi' }])
-  }
-  for (const tool of fake.tools.filter((entry) => NO_PARAMETER_TOOLS.includes(entry.name))) {
     assert.deepEqual(tool.parameters, { type: 'object', properties: {}, additionalProperties: false })
+  }
+})
+
+test('every tool says how it renders: a title, a category, and one line of explanation', () => {
+  const { fake } = setup()
+  for (const tool of fake.tools) {
+    const view = tool.presentCall({})
+    assert.equal(view.card, 'generic', `${tool.name} should keep the generic card`)
+    assert.equal(typeof view.title, 'string')
+    assert.notEqual(view.title.trim(), '', `${tool.name} needs a readable title`)
+    assert.equal(view.kind, TOOL_KINDS[tool.name], `${tool.name} declares the wrong row category`)
+    assert.equal(view.rawInput, undefined, `${tool.name} has no argument worth echoing`)
+    const text = view.content.map((block) => block.text).join(' ')
+    assert.match(text, /[a-z]/u, `${tool.name} needs a sentence, not just a title`)
+    assert.equal(text.includes('\n'), false)
   }
 })
 

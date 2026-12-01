@@ -1,13 +1,16 @@
 # dsh-mini-kit
 
-Two small utilities for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), in one package:
+A growing set of small controls over [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), in one package. It is deliberately not named after any single capability: what it holds today is listed below, and more can join.
 
-| What it does | Where |
-|---|---|
-| Restart DSH and let the sessions that were **running** carry on after it reopens | the `/restart` slash command and the `restart_dsh` tool |
-| Show what is running right now, as workspace + session title | the `list_running_sessions` tool |
+| What it does today | Who uses it | Where |
+|---|---|---|
+| Restart DSH and let the sessions that were **running** carry on after it reopens | human + model | the `/restart` slash command and the `restart_dsh` tool |
+| Show what is running right now, as workspace + session title | human + model | the `list_running_sessions` tool |
+| Keep rolling snapshots of the session store, with a manifest | nobody — **it is a timer** | automatic, off in configuration |
 
-`/restart` is for the human (type `/` and it is in the list); the two tools are for the model, so an Agent can restart the app in the middle of its own work and pick the work back up afterwards.
+The last one has no model-facing tool on purpose: a backup is an automatic program that fires on a schedule, and no turn would ever mean "copy the store now". A tool there would be prompt weight with no user.
+
+`/restart` is for the human (type `/` and it is in the list); the two tools are for the model, so an Agent can restart the app in the middle of its own work and pick the work back up afterwards. In the transcript both tools draw as a titled row with one sentence of explanation, not a bare wire name.
 
 ## Install
 
@@ -71,6 +74,14 @@ Safety valve: if the parent process is not `DeepSeek Harness.exe` (you ran `dsh 
 | `gracefulExitMs` | `3000` | how long the app gets to close before it is forced |
 | `relaunchDelayMs` | `800` | delay between handoff and the window going away |
 | `stateDir` | empty | override the state directory; empty means `$DSH_HOME/mini-kit` |
+| `snapshotEnabled` | `true` | keep rolling snapshots of the session store |
+| `snapshotInitialDelayMs` | `180000` | delay before the first snapshot, so it never competes with boot |
+| `snapshotIntervalMs` | `1800000` | interval between snapshots |
+| `snapshotKeep` | `5` | how many to keep |
+| `snapshotBudgetMs` | `120000` | hard budget for one run |
+| `snapshotCopyContent` | `true` | copy content; `false` records only the file tree |
+| `snapshotDir` | empty | override the snapshot root; empty means `<stateDir>/snapshots` |
+| `snapshotHome` | empty | override the captured store; empty means `$DSH_HOME` or `~/.dsh` |
 
 The default prompt, in the user's own language:
 
@@ -78,9 +89,17 @@ The default prompt, in the user's own language:
 
 Set these in the profile's `cordis.patch.yml`. This package deliberately ships **no** `config` block so it never shadows your edits.
 
+## Session snapshots
+
+`$DSH_HOME/sessions/<workspace>/<session>/session.v4.jsonl.zstd` is the **only** copy of a conversation; nothing else in the harness keeps a second one. Re-registering a workspace under a different path — which is what happens when a project directory is renamed and its workspace record is edited — can therefore strand that history. This package keeps `snapshotKeep` rolling snapshots of two subtrees: `sessions/` (flattened to `logs/w00`, `w01`, … because the stored workspace directory name is an encoded absolute path, and mirroring it pushes paths past the legacy Win32 limit) and `storages/session_projcache/`.
+
+- **Nothing happens at startup.** Activation arms one timer and returns; the first run waits `snapshotInitialDelayMs`, and the copying runs in a worker thread with its own budget.
+- **A snapshot is incremental.** Each file is compared against the newest snapshot by `(size, mtimeMs)`; unchanged files are hard-linked instead of copied.
+- **Paths stay short.** `manifest.json` keeps the `w00` → real-directory mapping a restore needs, plus every file's path, original absolute path, size, and mtime, so a restore does not have to guess.
+
 ## Limits
 
-- **Desktop only.** Under `dsh web` or headless there is no app process to relaunch; the tool explains that, the command returns an error result, and nothing is killed.
+- **Restarting is Desktop only.** Under `dsh web` or headless there is no app process to relaunch; the tool explains that, the command returns an error result, and nothing is killed.
 - **User sessions only.** Sessions created by a delegated subagent are neither listed nor resumed on their own — their work belongs to the parent that started them.
 - "Running" is `Agent.status === 'running'`, i.e. a turn is genuinely advancing right now. Idle sessions are not listed.
 - **An unwritable state directory means no restart.** If the sessions to resume cannot be recorded, the app is not closed.
@@ -92,6 +111,7 @@ Set these in the profile's `cordis.patch.yml`. This package deliberately ships *
 ~/.dsh/mini-kit/pending-restart.json          # what to resume
 ~/.dsh/mini-kit/pending-restart.json.claimed  # claimed by a process generation
 ~/.dsh/mini-kit/restart.log                   # what the helper killed, refused, or relaunched
+~/.dsh/mini-kit/snapshots/                    # rolling session-store snapshots + snapshot-state.json
 ```
 
 When a restart does not happen, read `restart.log` first.
@@ -103,6 +123,8 @@ npm test
 ```
 
 The suite needs neither DSH nor a real restart: the restart plan, cancellation, record writing, and resume flow all run against a fake context, and the only two seams replaced are "start the helper process" and "are we the desktop app".
+
+The browser half (`client/index.js`) is a hand-written `__ModuleLoader__` bundle with no build step. It only draws these tool calls as titled rows, so if it fails to load the restart and the list still work — the rows just fall back to the generic card.
 
 ## License
 

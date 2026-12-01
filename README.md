@@ -1,13 +1,16 @@
 # dsh-mini-kit
 
-给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的两个小工具，一个包：
+给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的一组小控制项，一个包。**这是一个会长大的包**：现在有三样，以后还会加，所以它不叫「重启插件」，也不为某一样功能起名。
 
-| 用途 | 入口 |
-|---|---|
-| 重启 DSH，并让当时**正在跑**的会话在重启后接着干 | `/restart` 斜杠指令 · `restart_dsh` 工具 |
-| 看看现在有哪些会话在跑（工作区 + 会话名） | `list_running_sessions` 工具 |
+| 现在有 | 谁在用 | 入口 |
+|---|---|---|
+| 重启 DSH，并让当时**正在跑**的会话在重启后接着干 | 人 + Agent | `/restart` 斜杠指令 · `restart_dsh` 工具 |
+| 看看现在有哪些会话在跑（工作区 + 会话名） | 人 + Agent | `list_running_sessions` 工具 |
+| 会话存档的滚动备份（含清单，可不增量还原） | 没人，**它是个定时器** | 自动，配置里开关 |
 
-`/restart` 是给人用的（输入 `/` 就出现在候选里），两个工具是给 Agent 用的——所以 Agent 干活干到一半也能自己重启，回来继续。
+最后一样刻意**没有**给 Agent 开工具：备份是「到点了自己跑」的自动程序，模型没有任何一轮会想「现在拷一份存档」，给个工具只是白占提示词。
+
+`/restart` 是给人用的（输入 `/` 就出现在候选里），两个工具是给 Agent 用的——所以 Agent 干活干到一半也能自己重启，回来继续。两个工具在对话里都画成带标题和一句说明的卡片，不再是干巴巴的一个词。
 
 ## 安装
 
@@ -73,6 +76,14 @@
 | `gracefulExitMs` | `3000` | 请应用退出后等多久再强杀 |
 | `relaunchDelayMs` | `800` | 交接后到窗口消失之间的延迟（让结果先显示出来） |
 | `stateDir` | 空 | 覆盖状态目录，空表示 `$DSH_HOME/mini-kit` |
+| `snapshotEnabled` | `true` | 是否滚动备份会话存档 |
+| `snapshotInitialDelayMs` | `180000` | 第一次备份的延迟，避开开机那阵 |
+| `snapshotIntervalMs` | `1800000` | 两次备份的间隔 |
+| `snapshotKeep` | `5` | 留几份 |
+| `snapshotBudgetMs` | `120000` | 单次备份的硬预算 |
+| `snapshotCopyContent` | `true` | `false` 时只记文件树，不拷内容 |
+| `snapshotDir` | 空 | 覆盖备份根目录，空表示 `<stateDir>/snapshots` |
+| `snapshotHome` | 空 | 覆盖被备份的存档目录，空表示 `$DSH_HOME` 或 `~/.dsh` |
 
 `resumePrompt` 默认：
 
@@ -80,9 +91,17 @@
 
 写在 profile 的 `cordis.patch.yml` 里即可，本包**故意不写** `config` 块，免得覆盖你的改动。
 
+## 会话备份
+
+`$DSH_HOME/sessions/<workspace>/<session>/session.v4.jsonl.zstd` 是对话的**唯一**一份，harness 自己不再留第二份。所以把工作区换路径重新登记（项目目录改名后再编辑工作区记录，就会这样）可能让那段历史失联。本包因此按 `snapshotKeep` 滚动保存两个子树：`sessions/`（按工作区映射写到 `logs/w00`、`w01`…，因为存档目录名是编码后的绝对路径，直接镜像会让 Windows 260 字符路径炸掉）和 `storages/session_projcache/`。
+
+- 启动时**什么都不做**，只挂一个定时器；第一次等 `snapshotInitialDelayMs`，拷贝在独立工作线程里跑，插件加载时间不变。
+- 备份是增量的：按 `(size, mtimeMs)` 跟最新一份比，没变的文件用硬链接进新快照。
+- 每份快照带 `manifest.json`（每个文件的路径、原绝对路径、大小、时间，外加 `w00` → 真实目录名的映射），还原不用猜。
+
 ## 边界
 
-- **只在桌面版可用**。`dsh web`／无头模式下没有可重启的应用进程，工具会返回一句说明，指令返回错误结果，都不会动手。
+- **重启只在桌面版可用**。`dsh web`／无头模式下没有可重启的应用进程，工具会返回一句说明，指令返回错误结果，都不会动手。
 - 只列 / 只恢复**用户会话**。子代理派生的会话既不会出现在列表里，也不会被单独恢复——它们的工作属于发起它们的父会话。
 - 「正在跑」= `Agent.status === 'running'`，也就是这一秒真的有轮次在推进；空闲会话不在列表里。
 - 状态目录写不进去时**不会重启**：记不下要恢复谁，就不该把应用关掉。
@@ -94,6 +113,7 @@
 ~/.dsh/mini-kit/pending-restart.json          # 待恢复清单（读过即认领）
 ~/.dsh/mini-kit/pending-restart.json.claimed  # 已认领
 ~/.dsh/mini-kit/restart.log                   # 助手进程的日志：谁被杀、有没有拒绝、有没有重拉成功
+~/.dsh/mini-kit/snapshots/                    # 会话存档的滚动备份 + snapshot-state.json
 ```
 
 重启没生效时先看 `restart.log`。
@@ -105,6 +125,8 @@ npm test
 ```
 
 测试不需要 DSH，也不需要真的重启：`restart_dsh` 的计划、取消、清单写入、恢复流程都在假 context 上跑，唯一被替换掉的是「拉起助手进程」和「当前是不是桌面版」这两个接缝。
+
+浏览器那一半（`client/index.js`）是手写的 `__ModuleLoader__` bundle，没有构建步骤：它只负责把这两个工具画成带标题和说明的行，所以它挂了也只是行不好看，重启和列表都还在。
 
 ## 许可
 
