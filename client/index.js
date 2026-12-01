@@ -49,7 +49,11 @@ window.__ModuleLoader__.load({
         'row.running': '运行中',
         'row.failed': '失败',
         'row.stopped': '已中断',
-        'nav': '迷你工具包',
+        // The navigation label is this page's own name, not the plugin's: the
+        // plugin row is "Mini Kit" in both languages, while the page reads as a
+        // plain noun in the user's language ("工具包"), matching the neighbouring
+        // single-noun entries (Models, Plugins, Web search).
+        'nav': '工具包',
         'page.lead': '这些开关立即生效，不需要重启应用。',
         'group.restart': '重启与接力',
         'restart.enabled': '允许重启',

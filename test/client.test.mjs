@@ -381,8 +381,10 @@ test('the page is registered into the settings navigation under its own id', () 
   assert.equal(section.spec.id, 'dsh-mini-kit')
   assert.equal(typeof section.spec.order, 'number')
   assert.equal(typeof section.spec.label, 'function')
-  // The navigation label follows the language, not the package name.
-  assert.match(String(section.spec.label()), /Mini Kit|迷你工具包/u)
+  // The navigation label is the page's own noun, and follows the language.
+  assert.equal(String(section.spec.label()), 'Mini Kit')
+  const zh = renderPage({ activeLocale: 'zh-CN' })
+  assert.equal(String(zh.section.spec.label()), '工具包')
 })
 
 test('no page is registered where the settings domain is not served', () => {

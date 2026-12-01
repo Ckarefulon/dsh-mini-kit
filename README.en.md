@@ -22,7 +22,7 @@ No restart is needed to install — the new bundle activates through HMR, and "M
 
 ## Using it
 
-Once installed, **Settings → Mini Kit** (after Plugins in the navigation) is this package's control page: three groups of switches with their own parameters, applied immediately with no app restart.
+Once installed, **Settings → Mini Kit** (after Plugins in the navigation) is this package's control page: three groups of switches with their own parameters, applied immediately with no app restart. The Chinese label reads 工具包.
 
 ### What the page holds
 
