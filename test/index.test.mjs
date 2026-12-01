@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { Config, DEFAULTS, apply, internals, readConfig } from '../lib/index.js'
+import { Config, DEFAULTS, apply, internals, liveConfig, liveValue, readConfig } from '../lib/index.js'
 import { createMarker } from '../lib/marker.js'
 import { createFakeContext, sleep } from './helpers.mjs'
 
@@ -29,13 +29,37 @@ test('the exported schema covers every default, so a profile edit and the fallba
   const fromSchema = Config({})
   assert.deepEqual(Object.keys(fromSchema).sort(), Object.keys(DEFAULTS).sort())
   for (const key of Object.keys(DEFAULTS)) {
-    assert.deepEqual(fromSchema[key], DEFAULTS[key], `${key} drifted from the schema default`)
+    // Every field is volatile, so the runtime value arrives as a reference the
+    // Loader updates in place; the Settings page can only edit volatile fields.
+    assert.deepEqual(liveValue(fromSchema[key]), DEFAULTS[key], `${key} drifted from the schema default`)
   }
 })
 
-test('apply registers two tools, one command, and the resume hook', () => {
+test('every schema field is volatile, which is what makes the Settings page editable', () => {
+  const schema = Config.toJSON()
+  const fields = schema.dict ?? {}
+  for (const [key, ref] of Object.entries(fields)) {
+    const node = schema.refs?.[String(ref)] ?? {}
+    assert.equal(node.meta?.volatile, true, `${key} must be volatile or Settings cannot write it live`)
+  }
+})
+
+test('the live config view follows the reference instead of freezing the boot value', () => {
+  // A volatile field is a reference the Loader mutates; the view must read through it.
+  let current = true
+  const reference = { get: () => current }
+  const config = liveConfig({ restartEnabled: reference, snapshotKeep: 7 })
+  assert.equal(config.restartEnabled, true)
+  current = false
+  assert.equal(config.restartEnabled, false, 'a flipped switch must be visible without a reload')
+  // A plain (non-reference) field still works, and an absent one falls back.
+  assert.equal(config.snapshotKeep, 7)
+  assert.equal(config.gracefulExitMs, DEFAULTS.gracefulExitMs)
+})
+
+test('apply registers two tools, one command, both timers, and the page policy', () => {
   const fake = createFakeContext({ sessions: [] })
-  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-apply-'), autoResume: true, resumeDelayMs: 5, snapshotEnabled: false })
+  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-apply-'), resumeDelayMs: 5, snapshotEnabled: false })
   assert.deepEqual(
     fake.tools.map((tool) => tool.name),
     ['list_running_sessions', 'restart_dsh'],
@@ -44,28 +68,35 @@ test('apply registers two tools, one command, and the resume hook', () => {
     fake.commands.map((command) => command.name),
     ['restart'],
   )
-  assert.equal(fake.effects.length, 3)
+  // tools, commands, resume, snapshots, and the page policy — the first four are
+  // armed unconditionally, each checking its own switch when it fires, because a
+  // Settings toggle must not need a reload.
+  assert.equal(fake.effects.length, 5)
+  // This package ships its own page, so the Host must not also generate one.
+  assert.deepEqual(fake.presentations, [{ auto: false }])
 })
 
-test('autoResume false installs no resume hook', () => {
+test('a switched-off capability stays registered but refuses at the step boundary', async () => {
   const fake = createFakeContext({ sessions: [] })
-  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-noresume-'), autoResume: false, snapshotEnabled: false })
-  assert.equal(fake.effects.length, 2)
-})
+  let restartOn = true
+  apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-switch-'), restartEnabled: { get: () => restartOn } })
+  const when = fake.toolOptions.get('restart_dsh').when
+  assert.equal(when(), true)
+  restartOn = false
+  assert.equal(when(), false, 'the tool must vanish from the next step')
 
-test('snapshotEnabled adds exactly one effect and does no file work on activation', () => {
-  const dir = stateDir('dsh-mini-kit-snap-arm-')
-  const fake = createFakeContext({ sessions: [] })
-  apply(fake.ctx, {
-    stateDir: dir,
-    autoResume: false,
-    // A long delay proves activation only arms a timer: nothing may appear on
-    // disk before it fires, which is what keeps boot cheap.
-    snapshotInitialDelayMs: 60000,
-    snapshotHome: join(dir, 'home'),
-  })
-  assert.equal(fake.effects.length, 3)
-  assert.equal(existsSync(join(dir, 'snapshots')), false)
+  let sessionsOn = true
+  const gated = createFakeContext({ sessions: [] })
+  apply(gated.ctx, { stateDir: stateDir('dsh-mini-kit-switch2-'), listSessionsEnabled: { get: () => sessionsOn } })
+  const listWhen = gated.toolOptions.get('list_running_sessions').when
+  assert.equal(listWhen(), true)
+  sessionsOn = false
+  assert.equal(listWhen(), false)
+
+  const [command] = fake.commands
+  const refused = await command.handler({})
+  assert.equal(refused.kind, 'error')
+  assert.match(refused.text, /switched off in Settings/u)
 })
 
 test('a marker from the previous process reseeds the follow-up prompt', async () => {

@@ -22,6 +22,18 @@ No restart is needed to install — the new bundle activates through HMR, and "M
 
 ## Using it
 
+Once installed, **Settings → Mini Kit** (after Plugins in the navigation) is this package's control page: three groups of switches with their own parameters, applied immediately with no app restart.
+
+### What the page holds
+
+| Group | Switches / parameters |
+|---|---|
+| Restart and resume | Allow restarting · Continue sessions after a restart · What "continue" says · Wait before continuing (s) · Cap on waiting for the current turn (s) |
+| Session overview | Allow listing running sessions |
+| Session-store backups | Automatic backups · Interval (min) · Delay before the first backup (min) · Copies to keep · Time budget per run (s) · Copy content |
+
+Turning a switch off means **that capability stops now**, not at the next launch: the tool leaves the model's view for the very next step, `/restart` answers that Settings switched it off, and a timer re-reads the flag on its next tick and does not run.
+
 ### `/restart`
 
 Type `/restart` and press Enter. It:
@@ -64,8 +76,12 @@ Safety valve: if the parent process is not `DeepSeek Harness.exe` (you ran `dsh 
 
 ## Configuration
 
+Everything the page edits is listed above; the table below is the complete field list, and names the keys to use when writing `cordis.patch.yml` directly. **Every field is volatile**, which is what lets a Settings write land in the running process instead of asking for the next launch.
+
 | Field | Default | Meaning |
 |---|---|---|
+| `restartEnabled` | `true` | offer the restart capability (the `restart_dsh` tool and `/restart`) |
+| `listSessionsEnabled` | `true` | offer the `list_running_sessions` tool |
 | `autoResume` | `true` | hand the recorded sessions a "continue" after the restart |
 | `resumePrompt` | see below | what that message says |
 | `resumeDelayMs` | `2500` | how long the fresh process waits before resuming |

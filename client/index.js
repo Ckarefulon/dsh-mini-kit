@@ -49,6 +49,35 @@ window.__ModuleLoader__.load({
         'row.running': '运行中',
         'row.failed': '失败',
         'row.stopped': '已中断',
+        'nav': '迷你工具包',
+        'page.lead': '这些开关立即生效，不需要重启应用。',
+        'group.restart': '重启与接力',
+        'restart.enabled': '允许重启',
+        'restart.enabledHint': '关掉后 Agent 的工具和 /restart 指令都不再动手，对话里也不再列出这个工具。',
+        'resume.enabled': '重启后自动继续',
+        'resume.enabledHint': '把重启前正在跑的会话接着喂一句「继续」。关掉则只记录，不自动发话。',
+        'resume.prompt': '「继续」说什么',
+        'resume.delay': '等待多久再继续',
+        'quiet.wait': '等当前这轮结束的上限',
+        'group.sessions': '会话总览',
+        'sessions.enabled': '允许查看正在运行的会话',
+        'sessions.enabledHint': '关掉后 Agent 看不到这个工具。反正只是读，关掉通常是为了省提示词。',
+        'group.snapshots': '会话存档备份',
+        'snapshots.enabled': '自动备份',
+        'snapshots.enabledHint': '按下面的间隔复制一份会话存档，就地滚动保留。',
+        'snapshots.first': '首次备份延迟',
+        'snapshots.interval': '备份间隔',
+        'snapshots.keep': '保留份数',
+        'snapshots.budget': '单次时间预算',
+        'snapshots.content': '连内容一起拷',
+        'snapshots.contentHint': '关掉只记文件清单，占空间极小，但不能直接拿来还原。',
+        'unit.minutes': '分钟',
+        'unit.seconds': '秒',
+        'unit.copies': '份',
+        'state.loading': '正在读取配置…',
+        'state.unavailable': '当前 profile 不接受写入，只能看不能改。',
+        'save.failed': '这一项没能写进去，值已回滚。',
+        'in.restart': '重启时会等',
       },
       en: {
         'restart.title': 'Restart DSH',
@@ -59,6 +88,35 @@ window.__ModuleLoader__.load({
         'row.running': 'Running',
         'row.failed': 'Failed',
         'row.stopped': 'Interrupted',
+        'nav': 'Mini Kit',
+        'page.lead': 'These switches take effect immediately; no restart needed.',
+        'group.restart': 'Restart and resume',
+        'restart.enabled': 'Allow restarting',
+        'restart.enabledHint': 'Off withdraws the agent tool and refuses /restart. The tool also stops being listed.',
+        'resume.enabled': 'Continue sessions after a restart',
+        'resume.enabledHint': 'Hand each interrupted session a short "continue". Off records them without speaking.',
+        'resume.prompt': 'What "continue" says',
+        'resume.delay': 'Wait before continuing',
+        'quiet.wait': 'Cap on waiting for the current turn',
+        'group.sessions': 'Session overview',
+        'sessions.enabled': 'Allow listing running sessions',
+        'sessions.enabledHint': 'Off hides the tool from the agent. Read-only, so this is usually about prompt weight.',
+        'group.snapshots': 'Session-store backups',
+        'snapshots.enabled': 'Automatic backups',
+        'snapshots.enabledHint': 'Copy the session store on the interval below and keep a rolling set.',
+        'snapshots.first': 'Delay before the first backup',
+        'snapshots.interval': 'Interval between backups',
+        'snapshots.keep': 'Copies to keep',
+        'snapshots.budget': 'Time budget per run',
+        'snapshots.content': 'Copy content',
+        'snapshots.contentHint': 'Off records only the file list: tiny, but not directly restorable.',
+        'unit.minutes': 'min',
+        'unit.seconds': 's',
+        'unit.copies': 'copies',
+        'state.loading': 'Reading configuration…',
+        'state.unavailable': 'This profile does not accept writes; values are read-only here.',
+        'save.failed': 'That value was not accepted and has been rolled back.',
+        'in.restart': 'A restart waits',
       },
     }
 
@@ -171,21 +229,344 @@ window.__ModuleLoader__.load({
       },
     }
 
-    /** Hover tint needs a stylesheet; inline styles cannot express a pseudo-class. */
-    const STYLE_ID = 'dsh-mini-kit-toolview'
+    /**
+     * Copy the active language's dictionary entries into one table.
+     *
+     * @param {object} ctx client context
+     * @returns {(key: string) => string}
+     */
+    function translator(ctx) {
+      let lang = 'en'
+      try {
+        const active = String(ctx?.get?.('locale')?.getSnapshot?.().active ?? '')
+        if (active.toLowerCase().startsWith('zh')) lang = 'zh'
+      } catch {
+        // A missing or unhealthy locale service is not a reason to lose the page.
+      }
+      return (key) => DICT[lang]?.[key] ?? DICT.en[key] ?? key
+    }
+
+    /** Subscribe a component to a snapshot face without React-specific helpers. */
+    function useSnapshot(source) {
+      const [snapshot, setSnapshot] = React.useState(() => source.getSnapshot())
+      React.useEffect(() => {
+        // Re-read once on mount: the source may have advanced between the initial
+        // `useState` and this subscription.
+        setSnapshot(source.getSnapshot())
+        return source.subscribe(() => setSnapshot(source.getSnapshot()))
+      }, [source])
+      return snapshot
+    }
+
+    /**
+     * One switch, built here rather than copied from a host primitive.
+     *
+     * A plugin must not import the host's component library: those modules are
+     * not part of the browser module table, and their markup changes without
+     * notice. The behaviour users rely on is kept — a real button with
+     * `role="switch"`, `aria-checked`, a disabled state, and keyboard activation.
+     *
+     * @param {object} props label, checked, disabled, and the change handler
+     * @returns {object} the switch element
+     */
+    function Switch({ label, checked, disabled, onChange }) {
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': checked ? 'true' : 'false',
+        'aria-label': label,
+        className: 'dsh-mini-kit-switch',
+        disabled: disabled === true,
+        onClick: () => { if (disabled !== true) onChange(!checked) },
+      }, h('span', { className: 'dsh-mini-kit-knob', 'aria-hidden': true }))
+    }
+
+    /**
+     * One labelled field.
+     *
+     * @param {object} props title, hint, and the control element
+     * @returns {object} the field row
+     */
+    function Field({ title, hint, children }) {
+      return h(
+        'div',
+        { className: 'dsh-mini-kit-field' },
+        h('div', { className: 'dsh-mini-kit-field-text' },
+          h('div', { className: 'dsh-mini-kit-field-title' }, title),
+          hint === undefined ? null : h('div', { className: 'dsh-mini-kit-field-hint' }, hint)),
+        h('div', { className: 'dsh-mini-kit-controls' }, children),
+      )
+    }
+
+    /** A whole-number input that only writes when the value is usable. */
+    function NumberInput({ value, min, max, disabled, onCommit, wide }) {
+      const [draft, setDraft] = React.useState(String(value))
+      React.useEffect(() => { setDraft(String(value)) }, [value])
+      // The committed value comes from the input element, not from the state copy:
+      // a commit can fire in the same tick as the keystroke that changed it, and
+      // the state read would still see the previous render's text.
+      const commit = (raw) => {
+        const parsed = Number(raw)
+        // A cleared or absurd field keeps the stored value rather than writing NaN
+        // or zero; the user's typing stays visible so they can correct it.
+        if (raw === '' || !Number.isFinite(parsed) || parsed < min) return
+        onCommit(Math.min(Math.round(parsed), max))
+      }
+      return h('input', {
+        className: 'dsh-mini-kit-input',
+        type: 'number',
+        inputMode: 'numeric',
+        min,
+        max,
+        value: draft,
+        disabled: disabled === true,
+        'data-wide': wide === true ? '' : undefined,
+        onChange: (event) => { setDraft(event.target.value) },
+        onBlur: (event) => { commit(event.target.value) },
+        onKeyDown: (event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          commit(event.target.value)
+        },
+      })
+    }
+
+    /** A one-line text input that writes on blur or Enter. */
+    function TextInput({ value, disabled, onCommit, wide }) {
+      const [draft, setDraft] = React.useState(value)
+      React.useEffect(() => { setDraft(value) }, [value])
+      const commit = (raw) => {
+        const next = String(raw ?? '').trim()
+        if (next === '' || next === value) return
+        onCommit(next)
+      }
+      return h('input', {
+        className: 'dsh-mini-kit-input',
+        type: 'text',
+        value: draft,
+        disabled: disabled === true,
+        'data-wide': wide === true ? '' : undefined,
+        onChange: (event) => { setDraft(event.target.value) },
+        onBlur: (event) => { commit(event.target.value) },
+        onKeyDown: (event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          commit(event.target.value)
+        },
+      })
+    }
+
+    /**
+     * The Mini Kit Settings page.
+     *
+     * Reads and writes the plugin's own config row through `ctx.configForms`,
+     * which is the settings domain's documented transport: `get(entryId)` gives
+     * the accepted values plus a revision-fenced writer, and every field this
+     * plugin declares is `volatile`, so a write lands in the running process
+     * instead of asking for a restart.
+     *
+     * @param {object} props injected by the registration
+     * @returns {object} the page
+     */
+    function SettingsPage({ ctx }) {
+      const t = translator(ctx)
+      const form = ctx.configForms.get('dsh-mini-kit')
+      const state = useSnapshot(form)
+      const [failure, setFailure] = React.useState(false)
+      const value = state.value
+      const ready = state.status === 'ready' && value !== undefined
+      const disabled = !ready || !state.writable
+
+      /**
+       * Write one field and surface a refusal.
+       *
+       * @param {string} field config key
+       * @param {unknown} next new value
+       */
+      const set = (field, next) => {
+        form.set(field, next).then(
+          (ok) => { setFailure(ok !== true) },
+          () => { setFailure(true) },
+        )
+      }
+
+      if (!ready) {
+        return h('div', { className: 'dsh-mini-kit-page' },
+          h('p', { className: 'dsh-mini-kit-dim' },
+            state.status === 'unavailable' ? t('state.unavailable') : t('state.loading')))
+      }
+
+      return h('div', { className: 'dsh-mini-kit-page' },
+        h('p', { className: 'dsh-mini-kit-lead' }, t('page.lead')),
+        failure ? h('p', { className: 'dsh-mini-kit-note' }, t('save.failed')) : null,
+
+        h('section', { className: 'dsh-mini-kit-group' },
+          h('h3', { className: 'dsh-mini-kit-group-title' }, t('group.restart')),
+          h(Field, {
+            title: t('restart.enabled'),
+            hint: t('restart.enabledHint'),
+          }, h(Switch, {
+            label: t('restart.enabled'),
+            checked: value.restartEnabled !== false,
+            disabled,
+            onChange: (next) => { set('restartEnabled', next) },
+          })),
+          h(Field, {
+            title: t('resume.enabled'),
+            hint: t('resume.enabledHint'),
+          }, h(Switch, {
+            label: t('resume.enabled'),
+            checked: value.autoResume !== false,
+            disabled: disabled || value.restartEnabled === false,
+            onChange: (next) => { set('autoResume', next) },
+          })),
+          h(Field, { title: t('resume.prompt') }, h(TextInput, {
+            value: String(value.resumePrompt ?? ''),
+            disabled: disabled || value.autoResume === false,
+            wide: true,
+            onCommit: (next) => { set('resumePrompt', next) },
+          })),
+          h(Field, { title: t('resume.delay') },
+            h(NumberInput, {
+              value: Math.round(Number(value.resumeDelayMs ?? 0) / 1000),
+              min: 0,
+              max: 600,
+              disabled: disabled || value.autoResume === false,
+              onCommit: (next) => { set('resumeDelayMs', next * 1000) },
+            }),
+            h('span', { className: 'dsh-mini-kit-unit' }, t('unit.seconds'))),
+          h(Field, { title: t('quiet.wait') },
+            h(NumberInput, {
+              value: Math.round(Number(value.quietWaitMs ?? 0) / 1000),
+              min: 5,
+              max: 3600,
+              disabled,
+              onCommit: (next) => { set('quietWaitMs', next * 1000) },
+            }),
+            h('span', { className: 'dsh-mini-kit-unit' }, t('unit.seconds')))),
+
+        h('section', { className: 'dsh-mini-kit-group' },
+          h('h3', { className: 'dsh-mini-kit-group-title' }, t('group.sessions')),
+          h(Field, {
+            title: t('sessions.enabled'),
+            hint: t('sessions.enabledHint'),
+          }, h(Switch, {
+            label: t('sessions.enabled'),
+            checked: value.listSessionsEnabled !== false,
+            disabled,
+            onChange: (next) => { set('listSessionsEnabled', next) },
+          }))),
+
+        h('section', { className: 'dsh-mini-kit-group' },
+          h('h3', { className: 'dsh-mini-kit-group-title' }, t('group.snapshots')),
+          h(Field, {
+            title: t('snapshots.enabled'),
+            hint: t('snapshots.enabledHint'),
+          }, h(Switch, {
+            label: t('snapshots.enabled'),
+            checked: value.snapshotEnabled !== false,
+            disabled,
+            onChange: (next) => { set('snapshotEnabled', next) },
+          })),
+          h(Field, { title: t('snapshots.interval') },
+            h(NumberInput, {
+              value: Math.round(Number(value.snapshotIntervalMs ?? 0) / 60000),
+              min: 1,
+              max: 1440,
+              disabled: disabled || value.snapshotEnabled === false,
+              onCommit: (next) => { set('snapshotIntervalMs', next * 60000) },
+            }),
+            h('span', { className: 'dsh-mini-kit-unit' }, t('unit.minutes'))),
+          h(Field, { title: t('snapshots.first') },
+            h(NumberInput, {
+              value: Math.round(Number(value.snapshotInitialDelayMs ?? 0) / 60000),
+              min: 0,
+              max: 1440,
+              disabled: disabled || value.snapshotEnabled === false,
+              onCommit: (next) => { set('snapshotInitialDelayMs', next * 60000) },
+            }),
+            h('span', { className: 'dsh-mini-kit-unit' }, t('unit.minutes'))),
+          h(Field, { title: t('snapshots.keep') },
+            h(NumberInput, {
+              value: Number(value.snapshotKeep ?? 1),
+              min: 1,
+              max: 100,
+              disabled: disabled || value.snapshotEnabled === false,
+              onCommit: (next) => { set('snapshotKeep', next) },
+            }),
+            h('span', { className: 'dsh-mini-kit-unit' }, t('unit.copies'))),
+          h(Field, { title: t('snapshots.budget') },
+            h(NumberInput, {
+              value: Math.round(Number(value.snapshotBudgetMs ?? 0) / 1000),
+              min: 5,
+              max: 3600,
+              disabled: disabled || value.snapshotEnabled === false,
+              onCommit: (next) => { set('snapshotBudgetMs', next * 1000) },
+            }),
+            h('span', { className: 'dsh-mini-kit-unit' }, t('unit.seconds'))),
+          h(Field, {
+            title: t('snapshots.content'),
+            hint: t('snapshots.contentHint'),
+          }, h(Switch, {
+            label: t('snapshots.content'),
+            checked: value.snapshotCopyContent !== false,
+            disabled: disabled || value.snapshotEnabled === false,
+            onChange: (next) => { set('snapshotCopyContent', next) },
+          }))),
+      )
+    }
+
+    /** Hover tint and the Settings page need a stylesheet; inline styles cannot express either. */
+    const STYLE_ID = 'dsh-mini-kit-style'
     const STYLES = `
 .dsh-mini-kit-row[data-expandable] { cursor: pointer; }
 @media (hover: hover) { .dsh-mini-kit-row:hover { color: var(--dsw-alias-label-secondary); } }
 .dsh-mini-kit-row:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: 4px; }
 @media (prefers-reduced-motion: reduce) { .dsh-mini-kit-row { transition: none; } }
+
+/* Settings page: one column of labelled groups, matching the General page's rhythm. */
+.dsh-mini-kit-page { display: flex; flex-direction: column; gap: 28px; padding: 4px 0 24px; }
+.dsh-mini-kit-lead { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+.dsh-mini-kit-group { display: flex; flex-direction: column; }
+.dsh-mini-kit-group-title {
+  margin: 0 0 4px; font-size: 13px; font-weight: 600; line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+.dsh-mini-kit-field {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  padding: 14px 0; border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+.dsh-mini-kit-field:last-child { border-bottom: none; }
+.dsh-mini-kit-field-text { min-width: 0; }
+.dsh-mini-kit-field-title { font-size: 14px; line-height: 20px; }
+.dsh-mini-kit-field-hint { margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+.dsh-mini-kit-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.dsh-mini-kit-input {
+  box-sizing: border-box; width: 96px; padding: 4px 8px; font: inherit; font-size: 13px;
+  color: var(--dsw-alias-label-primary); background: transparent;
+  border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 6px;
+}
+.dsh-mini-kit-input:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dsh-mini-kit-input[data-wide] { width: 260px; }
+.dsh-mini-kit-unit { color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.dsh-mini-kit-switch {
+  position: relative; flex: none; width: 36px; height: 20px; padding: 0; cursor: pointer;
+  background: var(--dsw-alias-border-l2); border: none; border-radius: 999px;
+  transition: background 120ms ease;
+}
+.dsh-mini-kit-switch[aria-checked="true"] { background: var(--dsw-alias-brand-primary); }
+.dsh-mini-kit-switch:disabled { opacity: 0.45; cursor: default; }
+.dsh-mini-kit-switch:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dsh-mini-kit-knob {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--dsw-alias-bg-base, #fff); transition: transform 120ms ease;
+}
+.dsh-mini-kit-switch[aria-checked="true"] .dsh-mini-kit-knob { transform: translateX(16px); }
+.dsh-mini-kit-note { margin: 0; color: var(--dsw-alias-state-warn-primary); font-size: 12px; line-height: 18px; }
+.dsh-mini-kit-dim { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+@media (prefers-reduced-motion: reduce) { .dsh-mini-kit-switch, .dsh-mini-kit-knob { transition: none; } }
 `
 
-    /**
-     * One transcript row for either tool.
-     *
-     * @param {object} props - keyed tool-call owner props plus the injected `ctx`.
-     * @returns {object} the row element.
-     */
     /**
      * Stand-in for the slot's disclosure hook.
      *
@@ -203,6 +584,12 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * One transcript row for either tool.
+     *
+     * @param {object} props - keyed tool-call owner props plus the injected `ctx`.
+     * @returns {object} the row element.
+     */
     function MiniKitRow(props) {
       const { toolName, block, ctx } = props
       const copy = ROWS[toolName] ?? { title: null, description: null }
@@ -273,7 +660,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Install the rows.
+     * Install the rows and the Settings page.
      *
      * @param {object} ctx - client root context.
      */
@@ -301,11 +688,27 @@ window.__ModuleLoader__.load({
           MiniKitRow,
         ))
       }
+
+      // The navigation entry is registered only once the settings domain is served,
+      // so a lite composition without `configForms` simply has no page instead of a
+      // page that throws on its first read.
+      const forms = ctx.get('configForms')
+      if (forms === undefined) return
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section',
+        id: 'dsh-mini-kit',
+        // After Appearance (10), the composer rows (11) and Plugins (15); well before
+        // the version row at 100.
+        order: 40,
+        label: () => translator(ctx)('nav'),
+        inject: () => ({ ctx }),
+      }, SettingsPage))
     }
 
     exports.name = 'dsh-mini-kit'
-    // Slots only: locale is read opportunistically through `ctx.get`, so a profile
-    // without it still gets the rows.
+    // Slots is the only hard dependency: the locale and the configuration forms are
+    // both read opportunistically through `ctx.get`, so a profile without either
+    // still gets the tool rows and simply loses the translated copy or the page.
     exports.inject = ['slots']
     exports.apply = apply
     return module.exports

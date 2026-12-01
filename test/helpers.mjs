@@ -56,6 +56,12 @@ export function createFakeContext(options = {}) {
   const tools = []
   const commands = []
   const effects = []
+  /** Step-time activation conditions, by tool name. */
+  const toolOptions = new Map()
+  /** Service names each `ctx.inject` call asked for. */
+  const injections = []
+  /** `settings.configure` calls, so a test can assert the page policy. */
+  const presentations = []
 
   const titles = new Map()
   for (const spec of options.sessions ?? []) {
@@ -99,6 +105,12 @@ export function createFakeContext(options = {}) {
         }))
       },
     },
+    settings: {
+      configure(presentation) {
+        presentations.push(presentation)
+        return () => {}
+      },
+    },
     ...options.services,
   }
 
@@ -125,8 +137,9 @@ export function createFakeContext(options = {}) {
       },
     },
     tools: {
-      register(definition) {
+      register(definition, options = {}) {
         tools.push(definition)
+        toolOptions.set(definition.name, options)
         const disposer = () => {}
         disposers.push(disposer)
         return disposer
@@ -144,10 +157,36 @@ export function createFakeContext(options = {}) {
       effects.push(callback)
       return callback()
     },
+    /**
+     * Optional-service injection, as cordis provides it: the callback runs with a
+     * child context once the services exist. The fake context always has them, so
+     * this runs immediately — which is what makes a `settings.configure` call
+     * visible to the tests.
+     *
+     * @param {string[]} names services the callback needs
+     * @param {(child: any) => unknown} callback
+     */
+    inject(names, callback) {
+      injections.push(names)
+      for (const name of names) {
+        if (services[name] === undefined) return
+      }
+      return callback(ctx)
+    },
     get(name) {
       return services[name]
     },
   }
 
-  return { ctx, tools, commands, effects, disposers, cancels, followups, sessionById, agentById, services }
+  // Cordis exposes an injected service as a property on the calling context, so
+  // `child.settings.configure(...)` and `ctx.get('settings')` must agree here.
+  for (const [name, service] of Object.entries(services)) {
+    if (ctx[name] === undefined) ctx[name] = service
+  }
+  ctx.fiber = { uid: 'fake-fiber' }
+
+  return {
+    ctx, tools, toolOptions, commands, effects, disposers, cancels, followups,
+    sessionById, agentById, services, injections, presentations,
+  }
 }

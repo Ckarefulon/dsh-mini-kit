@@ -18,6 +18,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
+import { DEFAULTS } from '../lib/index.js'
+
 const SOURCE = readFileSync(new URL('../client/index.js', import.meta.url), 'utf8')
 
 /** A React just real enough to build and inspect a tree. */
@@ -28,7 +30,21 @@ const React = {
   useState(initial) {
     return [typeof initial === 'function' ? initial() : initial, () => {}]
   },
+  /**
+   * Run an effect's setup once and keep its cleanup.
+   *
+   * A real renderer would re-run it on dependency change and abort on unmount;
+   * the rows and the page read a snapshot source and nothing else, so running the
+   * setup once is enough to observe the render they produce.
+   */
+  useEffect(setup) {
+    const cleanup = setup()
+    if (typeof cleanup === 'function') cleanups.push(cleanup)
+  },
 }
+
+/** Cleanups collected from `useEffect`, drained by a test that cares. */
+const cleanups = []
 
 /**
  * Load the bundle the way the page does.
@@ -68,15 +84,38 @@ function load(options = {}) {
   return { id: registration.id, bundle, document, appended, options }
 }
 
+/**
+ * Expand function components into the host elements they return.
+ *
+ * A real renderer calls a component and keeps its output; this fake must do the
+ * same, or `textOf` and `findBy` would only ever see the `<Field>` wrapper and
+ * never the switch inside it.
+ *
+ * @param {unknown} node rendered tree node
+ * @returns {unknown} the same tree with every function component resolved
+ */
+function expand(node) {
+  if (Array.isArray(node)) return node.map(expand)
+  if (node === null || node === undefined || typeof node !== 'object') return node
+  const children = (node.children ?? []).map(expand)
+  if (typeof node.type === 'function') {
+    // React hands children down through props; the fake does too.
+    const props = children.length === 0 ? node.props : { ...node.props, children }
+    return expand(node.type(props))
+  }
+  return { ...node, children }
+}
+
 /** Text content of a rendered tree, depth first. */
 function textOf(node) {
   if (node === null || node === undefined || node === false) return ''
   if (typeof node === 'string') return node
+  if (typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(textOf).join(' ')
   return [textOf(node.children)].flat().join(' ')
 }
 
-/** Every element in a tree whose `data-tool` matches. */
+/** Every element in a tree whose predicate matches. */
 function findBy(nodes, predicate) {
   const found = []
   const walk = (node) => {
@@ -100,23 +139,49 @@ function install(options = {}) {
   const registrations = []
   /** @type {Array<() => void>} */
   const disposers = []
+  /** @type {Array<{ name: string, component: unknown }>} */
+  const sections = []
+  /** Every `set`/`unset` the page issued. */
+  const writes = []
   const locale = options.withLocale === false ? undefined : {
     getSnapshot: () => ({ active: options.activeLocale ?? 'en' }),
   }
+  let formValue = { ...DEFAULTS, ...(options.value ?? {}) }
+  const listeners = new Set()
+  const form = {
+    getSnapshot: () => ({
+      status: options.status ?? 'ready',
+      value: formValue,
+      base: undefined,
+      user: undefined,
+      revision: 1,
+      writable: options.writable !== false,
+    }),
+    subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    set(field, next) { writes.push(['set', field, next]); return Promise.resolve(true) },
+    unset(field) { writes.push(['unset', field]); return Promise.resolve(true) },
+    mutate(ops) { writes.push(['mutate', ops]); return Promise.resolve(true) },
+  }
+  const configForms = options.withForms === false ? undefined : { get: () => form }
   const ctx = {
     effect(callback) {
       const disposer = callback()
       disposers.push(typeof disposer === 'function' ? disposer : () => {})
       return disposer
     },
-    get: (name) => (name === 'locale' ? locale : undefined),
+    get: (name) => {
+      if (name === 'locale') return locale
+      if (name === 'configForms') return configForms
+      return undefined
+    },
+    configForms,
     slots: {
       inject(key, callback) {
-        assert.equal(key, 'tool.call.toolview')
         return callback()
       },
       register(spec, component) {
-        registrations.push({ key: spec.key, component, inject: spec.inject })
+        if (spec.name === 'settings.section') sections.push({ spec, component })
+        else registrations.push({ key: spec.key, component, inject: spec.inject })
         return () => {}
       },
     },
@@ -131,7 +196,7 @@ function install(options = {}) {
       render: (props) => registration.component({ ...props, ...registration.inject() }),
     })
   }
-  return { ...loaded, ctx, registrations, rows, disposers }
+  return { ...loaded, ctx, registrations, rows, disposers, sections, writes, form, setValue: (next) => { formValue = { ...formValue, ...next } } }
 }
 
 /** A started call slice, the shape the transcript hands a row. */
@@ -286,4 +351,131 @@ test('the stylesheet is appended once and disposed with the plugin', () => {
   document.getElementById = (id) => (id === style.id ? style : null)
   for (const dispose of disposers) dispose()
   assert.equal(removed, true)
+})
+
+// ---------------------------------------------------------------------------
+// The Settings page
+// ---------------------------------------------------------------------------
+
+/** Render the page the way the settings shell does: component + inject face. */
+function renderPage(options = {}) {
+  const installed = install(options)
+  const section = installed.sections[0]
+  assert.ok(section, 'the page must be registered into settings.section')
+  return {
+    ...installed,
+    section,
+    // Component functions are resolved so the assertions see real markup.
+    tree: expand(section.component({ ...section.spec.inject() })),
+  }
+}
+
+/** Every switch in a rendered page, in document order. */
+function switches(tree) {
+  return findBy(tree, (node) => node.props?.role === 'switch')
+}
+
+test('the page is registered into the settings navigation under its own id', () => {
+  const { section } = renderPage()
+  assert.equal(section.spec.name, 'settings.section')
+  assert.equal(section.spec.id, 'dsh-mini-kit')
+  assert.equal(typeof section.spec.order, 'number')
+  assert.equal(typeof section.spec.label, 'function')
+  // The navigation label follows the language, not the package name.
+  assert.match(String(section.spec.label()), /Mini Kit|迷你工具包/u)
+})
+
+test('no page is registered where the settings domain is not served', () => {
+  const installed = install({ withForms: false })
+  assert.deepEqual(installed.sections, [])
+  // The tool rows still exist: losing the page must not cost the transcript.
+  assert.equal(installed.rows.size, 2)
+})
+
+test('the page leads with an explanation and then states every switch it owns', () => {
+  const { tree } = renderPage()
+  const text = textOf(tree)
+  assert.match(text, /take effect immediately/u)
+  // Every capability gets its own labelled switch and a sentence about it.
+  assert.match(text, /Allow restarting/u)
+  assert.match(text, /Continue sessions after a restart/u)
+  assert.match(text, /Allow listing running sessions/u)
+  assert.match(text, /Automatic backups/u)
+  assert.equal(switches(tree).length, 5)
+})
+
+/** Named positions in the page's switch order, so a reordering fails loudly. */
+const SWITCH = { restart: 0, resume: 1, sessions: 2, snapshots: 3, copyContent: 4 }
+
+/** Named positions among the page's numeric inputs. */
+const NUMBER = { resumeDelay: 0, quietWait: 1, interval: 2, initialDelay: 3, keep: 4, budget: 5 }
+
+test('each switch reports the value the Host actually stores', () => {
+  const { tree } = renderPage({ value: { restartEnabled: false, snapshotEnabled: false } })
+  const all = switches(tree)
+  assert.equal(all[SWITCH.restart].props['aria-checked'], 'false')
+  assert.equal(all[SWITCH.resume].props['aria-checked'], 'true')
+  assert.equal(all[SWITCH.sessions].props['aria-checked'], 'true')
+  assert.equal(all[SWITCH.snapshots].props['aria-checked'], 'false')
+})
+
+test('flipping a switch writes the config field the Host reads', () => {
+  const { tree, writes } = renderPage()
+  switches(tree)[SWITCH.restart].props.onClick()
+  assert.deepEqual(writes.at(-1), ['set', 'restartEnabled', false])
+
+  switches(tree)[SWITCH.snapshots].props.onClick()
+  assert.deepEqual(writes.at(-1), ['set', 'snapshotEnabled', false])
+})
+
+test('copying content has its own switch because it trades space for restorability', () => {
+  const { tree, writes } = renderPage()
+  const copySwitch = switches(tree)[SWITCH.copyContent]
+  assert.equal(copySwitch.props['aria-checked'], 'true')
+  copySwitch.props.onClick()
+  assert.deepEqual(writes.at(-1), ['set', 'snapshotCopyContent', false])
+})
+
+test('numbers are edited in the unit the label shows and stored in milliseconds', () => {
+  const { tree, writes } = renderPage()
+  const numbers = findBy(tree, (node) => node.props?.type === 'number')
+  const interval = numbers[NUMBER.interval]
+  assert.equal(interval.props.value, String(Math.round(DEFAULTS.snapshotIntervalMs / 60000)))
+  interval.props.onChange({ target: { value: '45' } })
+  interval.props.onBlur({ target: { value: '45' } })
+  assert.deepEqual(writes.at(-1), ['set', 'snapshotIntervalMs', 45 * 60000])
+})
+
+test('a nonsense number keeps the stored value instead of writing it', () => {
+  const { tree, writes } = renderPage()
+  const keep = findBy(tree, (node) => node.props?.type === 'number')[NUMBER.keep]
+  keep.props.onChange({ target: { value: '0' } })
+  keep.props.onBlur({ target: { value: '0' } })
+  assert.equal(writes.length, 0, 'a value below the minimum must not be written')
+  // An emptied field is the same story: no write, and no NaN on the way out.
+  keep.props.onBlur({ target: { value: '' } })
+  assert.equal(writes.length, 0)
+})
+
+test('a dependent field is disabled while its feature is off', () => {
+  const { tree } = renderPage({ value: { snapshotEnabled: false } })
+  const numbers = findBy(tree, (node) => node.props?.type === 'number')
+  // Interval, first delay, keep, budget — all meaningless without the feature.
+  const snapshotInputs = numbers.slice(NUMBER.interval)
+  assert.equal(snapshotInputs.length, 4)
+  assert.equal(snapshotInputs.every((node) => node.props.disabled === true), true)
+  // The switch that turns it back on stays live.
+  assert.equal(switches(tree)[SWITCH.snapshots].props.disabled, false)
+})
+
+test('a read-only profile shows the values but refuses to edit them', () => {
+  const { tree } = renderPage({ writable: false })
+  assert.equal(textOf(tree).includes('take effect immediately'), true)
+  assert.equal(switches(tree).every((node) => node.props.disabled === true), true)
+})
+
+test('an unavailable namespace explains itself rather than showing empty controls', () => {
+  const { tree } = renderPage({ status: 'unavailable' })
+  assert.match(textOf(tree), /does not accept writes|Reading configuration/u)
+  assert.equal(switches(tree).length, 0)
 })
