@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
         'unit.copies': '份',
         'state.loading': '正在读取配置…',
         'state.unavailable': '当前 profile 不接受写入，只能看不能改。',
+        'state.noForms': '这个 profile 没有加载设置服务，工具包这一页暂时无法读取配置。',
         'save.failed': '这一项没能写进去，值已回滚。',
         'in.restart': '重启时会等',
       },
@@ -133,6 +134,7 @@ window.__ModuleLoader__.load({
         'unit.copies': 'copies',
         'state.loading': 'Reading configuration…',
         'state.unavailable': 'This profile does not accept writes; values are read-only here.',
+        'state.noForms': 'This profile loads no settings service, so the kit cannot read its configuration here.',
         'save.failed': 'That value was not accepted and has been rolled back.',
         'in.restart': 'A restart waits',
       },
@@ -250,13 +252,19 @@ window.__ModuleLoader__.load({
     /**
      * Copy the active language's dictionary entries into one table.
      *
+     * The locale service is read through {@link service} because it is not in this
+     * plugin's `inject`: a `ctx.locale` property read would throw and take the row
+     * (and the Settings panel) down with it. A profile without a locale service
+     * falls back to English, which is the same choice the host makes for text it
+     * cannot translate.
+     *
      * @param {object} ctx client context
      * @returns {(key: string) => string}
      */
     function translator(ctx) {
       let lang = 'en'
       try {
-        const active = String(ctx?.get?.('locale')?.getSnapshot?.().active ?? '')
+        const active = String(service(ctx, 'locale')?.getSnapshot?.().active ?? '')
         if (active.toLowerCase().startsWith('zh')) lang = 'zh'
       } catch {
         // A missing or unhealthy locale service is not a reason to lose the page.
@@ -277,15 +285,38 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Read one service without declaring it in `inject`.
+     *
+     * Load-bearing: cordis gates service access on the declaring plugin's
+     * `inject` list, and a bare `ctx.someService` on a service this plugin did
+     * not inject THROWS (`cannot get property "x" without inject`). This plugin
+     * injects `slots` only, so every optional dependency here — the settings
+     * forms, the RRemote namespaces, the locale — must be read through `get`
+     * with `strict: false`, which is the documented way to ask "is it there?"
+     * without making it required.
+     *
+     * @param {object} ctx client context
+     * @param {string} name service name
+     * @returns {any} the service, or undefined when this profile has none
+     */
+    function service(ctx, name) {
+      try {
+        return ctx.get?.(name, false)
+      } catch {
+        return undefined
+      }
+    }
+
+    /**
      * Read one Remote namespace once and keep the answer.
      *
-     * Both reads behind the workspace-preset section (`workspaces.list` and
+     * Both reads behind the workspace-preset section (`workspace.list` and
      * `agentPresets.list`) are opt-in dependencies of this plugin: a profile
      * without them simply has no Workspaces or no roster to offer, which the
      * section renders as an explanation rather than as an error.
      *
      * @param {object} ctx client context
-     * @param {string} namespace first segment of the Remote namespace
+     * @param {string} namespace Remote namespace name
      * @param {string} method method on it
      * @returns {{ status: string, value?: unknown, error?: string }}
      */
@@ -293,7 +324,10 @@ window.__ModuleLoader__.load({
       const [result, setResult] = React.useState({ status: 'loading' })
       React.useEffect(() => {
         let live = true
-        const remote = ctx.get?.(namespace) ?? ctx.remote?.[namespace]
+        // `ctx.remote` is a service this plugin does not inject, so it is read
+        // through the unchecked accessor; the namespace may also be absent.
+        const remoteService = service(ctx, 'remote')
+        const remote = remoteService?.[namespace]
         if (remote === undefined || typeof remote[method] !== 'function') {
           setResult({ status: 'unavailable' })
           return () => { live = false }
@@ -434,18 +468,29 @@ window.__ModuleLoader__.load({
     /**
      * The Mini Kit Settings page.
      *
-     * Reads and writes the plugin's own config row through `ctx.configForms`,
-     * which is the settings domain's documented transport: `get(entryId)` gives
-     * the accepted values plus a revision-fenced writer, and every field this
-     * plugin declares is `volatile`, so a write lands in the running process
-     * instead of asking for a restart.
+     * Reads and writes the plugin's own config row through the settings domain's
+     * `configForms`, the documented transport: `get(entryId)` gives the accepted
+     * values plus a revision-fenced writer, and every field this plugin declares
+     * is `volatile`, so a write lands in the running process instead of asking
+     * for a restart.
+     *
+     * The service is read through {@link service} rather than `ctx.configForms`
+     * because this plugin injects `slots` only; a bare property access on an
+     * uninjected service throws and would blank the whole panel.
      *
      * @param {object} props injected by the registration
      * @returns {object} the page
      */
     function SettingsPage({ ctx }) {
       const t = translator(ctx)
-      const form = ctx.configForms.get('dsh-mini-kit')
+      const forms = service(ctx, 'configForms')
+      if (forms === undefined) {
+        // No settings domain: say so instead of rendering an empty column that
+        // looks like a bug.
+        return h('div', { className: 'dsh-mini-kit-page' },
+          h('p', { className: 'dsh-mini-kit-dim' }, t('state.noForms')))
+      }
+      const form = forms.get('dsh-mini-kit')
       const state = useSnapshot(form)
       const [failure, setFailure] = React.useState(false)
       const value = state.value
@@ -773,15 +818,8 @@ window.__ModuleLoader__.load({
       const expandable = output !== null
       const open = disclosure.expanded && expandable
 
-      const locale = ctx?.get?.('locale')
-      let lang = 'en'
-      try {
-        const active = String(locale?.getSnapshot?.().active ?? '')
-        if (active.toLowerCase().startsWith('zh')) lang = 'zh'
-      } catch {
-        // A missing or unhealthy locale service is not a reason to lose the row.
-      }
-      const text = (key) => DICT[lang]?.[key] ?? DICT.en[key] ?? key
+      // One language decision for the whole bundle; the page uses the same one.
+      const text = translator(ctx)
 
       const status = state === 'preparing' ? text('row.preparing')
         : state === 'running' ? text('row.running')
@@ -864,9 +902,9 @@ window.__ModuleLoader__.load({
 
       // The navigation entry is registered only once the settings domain is served,
       // so a lite composition without `configForms` simply has no page instead of a
-      // page that throws on its first read.
-      const forms = ctx.get('configForms')
-      if (forms === undefined) return
+      // page that throws on its first read. The read goes through `service()` for the
+      // reason documented there: this plugin injects `slots` only.
+      if (service(ctx, 'configForms') === undefined) return
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'dsh-mini-kit',

@@ -230,13 +230,23 @@ function install(options = {}) {
       disposers.push(typeof disposer === 'function' ? disposer : () => {})
       return disposer
     },
-    remote,
-    get: (name) => {
-      if (name === 'locale') return locale
-      if (name === 'configForms') return configForms
-      return remote[name]
+    /**
+     * Service access, copying cordis's two rules exactly — this is the fake that
+     * would have caught the blank Settings panel.
+     *
+     *   - a bare property (`ctx.configForms`) is GATED: cordis throws
+     *     `cannot get property "x" without inject` for a service the plugin did
+     *     not inject, and this plugin injects `slots` only;
+     *   - `ctx.get(name, false)` is the documented unchecked read.
+     *
+     * Modelling both is what keeps "it works in the test" from meaning nothing.
+     */
+    get(name, strict) {
+      if (strict === false) return lookup(name)
+      // A gated read of anything outside `inject` is the failure being guarded.
+      if (name === 'slots') return lookup(name)
+      throw new Error(`cannot get property "${name}" without inject`)
     },
-    configForms,
     slots: {
       inject(key, callback) {
         return callback()
@@ -247,6 +257,31 @@ function install(options = {}) {
         return () => {}
       },
     },
+  }
+  /**
+   * @param {string} name service name
+   * @returns {unknown} the service this fake profile provides, if any
+   */
+  function lookup(name) {
+    if (name === 'locale') return locale
+    if (name === 'configForms') return configForms
+    // `remote` is the service; each Remote namespace hangs off it as a property.
+    if (name === 'remote') return Object.keys(remote).length === 0 ? undefined : remote
+    return undefined
+  }
+  /**
+   * A direct property read must go through the same gate as `get(name)`.
+   *
+   * Defined with `defineProperty` rather than `Object.assign`: an accessor copied
+   * by assignment is INVOKED at copy time, which would make this fake throw while
+   * building itself instead of when the bundle reads the property.
+   */
+  for (const name of ['configForms', 'remote', 'locale']) {
+    Object.defineProperty(ctx, name, {
+      get() { return ctx.get(name) },
+      enumerable: true,
+      configurable: true,
+    })
   }
   loaded.bundle.apply(ctx)
 
@@ -287,6 +322,17 @@ test('the bundle registers itself under the package name and asks only for slots
   assert.equal(id, 'dsh-mini-kit')
   assert.deepEqual(bundle.inject, ['slots'])
   assert.equal(typeof bundle.apply, 'function')
+})
+
+test('nothing outside `inject` is read as a bare property, because cordis throws on that', () => {
+  // The fake context gates every non-injected service read the way cordis does,
+  // so a regression here fails loudly instead of blanking the Settings panel.
+  // Reading the source too: the panel could be fixed while a row still crashes.
+  const code = SOURCE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  const direct = [...code.matchAll(/\bctx\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1])
+  const allowed = new Set(['effect', 'on', 'get', 'slots'])
+  const offenders = [...new Set(direct)].filter((name) => !allowed.has(name))
+  assert.deepEqual(offenders, [], `uninjected service read as a property: ${offenders.join(', ')}`)
 })
 
 test('exactly the two model-facing tools get a row, keyed by their wire names', () => {
