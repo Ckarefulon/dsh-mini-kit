@@ -62,6 +62,8 @@ export function createFakeContext(options = {}) {
   const injections = []
   /** `settings.configure` calls, so a test can assert the page policy. */
   const presentations = []
+  /** Event listeners, by event name. */
+  const events = new Map()
 
   const titles = new Map()
   for (const spec of options.sessions ?? []) {
@@ -135,6 +137,10 @@ export function createFakeContext(options = {}) {
       list() {
         return [...agentById.values()]
       },
+      /** Turn boundary the preset default reads before swapping a composition. */
+      turnBoundaryOf() {
+        return { openTurnStartSeq: null, lastTurn: 0 }
+      },
     },
     tools: {
       register(definition, options = {}) {
@@ -172,6 +178,29 @@ export function createFakeContext(options = {}) {
         if (services[name] === undefined) return
       }
       return callback(ctx)
+    },
+    /**
+     * Event subscription. Listeners are recorded so a test can drive the event
+     * the plugin listens for; the returned value is the disposer cordis expects.
+     *
+     * @param {string} name event name
+     * @param {Function} listener
+     */
+    on(name, listener) {
+      const listeners = events.get(name) ?? []
+      listeners.push(listener)
+      events.set(name, listeners)
+      const dispose = () => {
+        const current = events.get(name) ?? []
+        const index = current.indexOf(listener)
+        if (index !== -1) current.splice(index, 1)
+      }
+      disposers.push(dispose)
+      return dispose
+    },
+    /** @param {string} name @param {...unknown} args */
+    async emit(name, ...args) {
+      for (const listener of [...(events.get(name) ?? [])]) await listener(...args)
     },
     get(name) {
       return services[name]

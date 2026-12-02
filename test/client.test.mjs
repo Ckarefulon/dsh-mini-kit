@@ -22,22 +22,43 @@ import { DEFAULTS } from '../lib/index.js'
 
 const SOURCE = readFileSync(new URL('../client/index.js', import.meta.url), 'utf8')
 
-/** A React just real enough to build and inspect a tree. */
+/**
+ * A React just real enough to build and inspect a tree.
+ *
+ * Hooks are keyed by their position in the render, exactly as React orders them:
+ * a component that sets state (the workspace-preset section after its Remote
+ * read resolves) must see that value on the next render, and an effect must run
+ * once per mount — running it on every pass would start a second read, whose
+ * answer would trigger a third pass, forever. `settlePage` below drives the
+ * re-render a state update asks for.
+ */
+const hookState = []
+let hookCursor = 0
+
 const React = {
   createElement(type, props, ...children) {
     return { type, props: props ?? {}, children: children.flat() }
   },
   useState(initial) {
-    return [typeof initial === 'function' ? initial() : initial, () => {}]
+    const index = hookCursor++
+    if (!(index in hookState)) hookState[index] = typeof initial === 'function' ? initial() : initial
+    const set = (next) => {
+      hookState[index] = typeof next === 'function' ? next(hookState[index]) : next
+      scheduleRerender()
+    }
+    return [hookState[index], set]
   },
   /**
-   * Run an effect's setup once and keep its cleanup.
+   * Run an effect's setup on its first render only, and keep the cleanup.
    *
-   * A real renderer would re-run it on dependency change and abort on unmount;
-   * the rows and the page read a snapshot source and nothing else, so running the
-   * setup once is enough to observe the render they produce.
+   * Dependency changes are not simulated: every source this bundle subscribes to
+   * is a stable object, so a re-run would only repeat the same work — and for the
+   * Remote reads, repeating it is an infinite render loop.
    */
   useEffect(setup) {
+    const index = hookCursor++
+    if (index in hookState) return
+    hookState[index] = true
     const cleanup = setup()
     if (typeof cleanup === 'function') cleanups.push(cleanup)
   },
@@ -45,6 +66,21 @@ const React = {
 
 /** Cleanups collected from `useEffect`, drained by a test that cares. */
 const cleanups = []
+
+/** The render function a state update should re-run, when a test installed one. */
+let rerenderHook = null
+/** Set once a re-render is already queued, so a burst of updates renders once. */
+let rerenderQueued = false
+
+/** Ask the current test to render again after a state update. */
+function scheduleRerender() {
+  if (rerenderHook === null || rerenderQueued) return
+  rerenderQueued = true
+  queueMicrotask(() => {
+    rerenderQueued = false
+    rerenderHook?.()
+  })
+}
 
 /**
  * Load the bundle the way the page does.
@@ -160,19 +196,45 @@ function install(options = {}) {
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     set(field, next) { writes.push(['set', field, next]); return Promise.resolve(true) },
     unset(field) { writes.push(['unset', field]); return Promise.resolve(true) },
-    mutate(ops) { writes.push(['mutate', ops]); return Promise.resolve(true) },
-  }
+    mutate(ops) { writes.push(['mutate', ops]); return Promise.resolve(true) },  }
   const configForms = options.withForms === false ? undefined : { get: () => form }
+  /** Remote namespaces the page may read; absent ones behave like unmounted services. */
+  const remote = {
+    workspace: options.workspaces === false ? undefined : {
+      list: () => Promise.resolve({
+        ok: true,
+        value: {
+          items: options.workspaces ?? [
+            { workspaceId: 'ws-1', path: 'C:\\Work\\Alpha', title: 'Alpha' },
+            { workspaceId: 'ws-2', path: 'C:\\Work\\Beta', title: 'Beta' },
+          ],
+        },
+      }),
+    },
+    agentPresets: options.presets === false ? undefined : {
+      list: () => Promise.resolve({
+        ok: true,
+        value: {
+          presets: options.presets ?? [
+            { id: 'standard', name: 'Standard', isDefault: true },
+            { id: 'cordis', name: 'Cordis', isDefault: false },
+            { id: 'ptc', name: 'PTC', isDefault: false, broken: 'cannot activate' },
+          ],
+        },
+      }),
+    },
+  }
   const ctx = {
     effect(callback) {
       const disposer = callback()
       disposers.push(typeof disposer === 'function' ? disposer : () => {})
       return disposer
     },
+    remote,
     get: (name) => {
       if (name === 'locale') return locale
       if (name === 'configForms') return configForms
-      return undefined
+      return remote[name]
     },
     configForms,
     slots: {
@@ -370,6 +432,39 @@ function renderPage(options = {}) {
   }
 }
 
+/**
+ * Render the page and let its asynchronous Remote reads land.
+ *
+ * The workspace-preset section starts with both reads in flight and re-renders
+ * when they resolve, so a test that only renders once would assert against the
+ * loading state. Hook state is reset here because the fake React keeps it
+ * module-wide.
+ *
+ * @param {object} [options] forwarded to {@link renderPage}
+ * @returns {Promise<object>} the page facts plus the settled tree
+ */
+async function settlePage(options = {}) {
+  hookState.length = 0
+  hookCursor = 0
+  rerenderQueued = false
+  const installed = install(options)
+  const section = installed.sections[0]
+  assert.ok(section, 'the page must be registered into settings.section')
+  const render = () => {
+    hookCursor = 0
+    return expand(section.component({ ...section.spec.inject() }))
+  }
+  const page = { ...installed, section, tree: render() }
+  rerenderHook = render
+  // Two macrotask turns: the first resolves the Remote promises, the second
+  // renders the state they set.
+  await new Promise((resolve) => { setTimeout(resolve, 0) })
+  await new Promise((resolve) => { setTimeout(resolve, 0) })
+  rerenderHook = null
+  page.tree = render()
+  return page
+}
+
 /** Every switch in a rendered page, in document order. */
 function switches(tree) {
   return findBy(tree, (node) => node.props?.role === 'switch')
@@ -480,4 +575,87 @@ test('an unavailable namespace explains itself rather than showing empty control
   const { tree } = renderPage({ status: 'unavailable' })
   assert.match(textOf(tree), /does not accept writes|Reading configuration/u)
   assert.equal(switches(tree).length, 0)
+})
+
+// ---------------------------------------------------------------------------
+// Per-Workspace default presets
+// ---------------------------------------------------------------------------
+
+/** Every workspace preset picker in a rendered page, in document order. */
+function pickers(tree) {
+  return findBy(tree, (node) => node.type === 'select')
+}
+
+test('one row per registered Workspace, each with its own preset picker', async () => {
+  const { tree } = await settlePage()
+  const text = textOf(tree)
+  assert.match(text, /Workspace default preset/u)
+  const all = pickers(tree)
+  assert.equal(all.length, 2)
+  // The path is shown beside the title so two Workspaces with one name differ.
+  assert.match(text, /C:\\Work\\Alpha/u)
+  assert.match(text, /C:\\Work\\Beta/u)
+})
+
+test('an unmapped Workspace offers the global default first', async () => {
+  const { tree } = await settlePage()
+  const [first] = pickers(tree)
+  assert.equal(first.props.value, '')
+  const options = findBy(first, (node) => node.type === 'option')
+  assert.equal(options[0].props.value, '')
+  assert.match(textOf(options[0]), /Follow the global default/u)
+})
+
+test('a stored choice is what the picker shows', async () => {
+  const { tree } = await settlePage({ value: { workspacePresets: { 'ws-1': 'cordis' } } })
+  const [first, second] = pickers(tree)
+  assert.equal(first.props.value, 'cordis')
+  assert.equal(second.props.value, '')
+})
+
+test('a preset that no longer exists reads as the global default instead of a blank box', async () => {
+  const { tree } = await settlePage({ value: { workspacePresets: { 'ws-1': 'ghost' } } })
+  assert.equal(pickers(tree)[0].props.value, '')
+})
+
+test('a broken preset is not offered, because it cannot compose a Session', async () => {
+  const { tree } = await settlePage()
+  const options = findBy(pickers(tree)[0], (node) => node.type === 'option')
+  assert.deepEqual(options.map((node) => node.props.value), ['', 'standard', 'cordis'])
+})
+
+test('picking a preset writes exactly one path, leaving the other Workspaces alone', async () => {
+  const { tree, writes } = await settlePage()
+  // A native select's handler receives the DOM event, so the fake supplies one.
+  pickers(tree)[1].props.onChange({ target: { value: 'cordis' } })
+  assert.deepEqual(writes.at(-1), ['mutate', [{ op: 'set', path: ['workspacePresets', 'ws-2'], value: 'cordis' }]])
+})
+
+test('going back to the global default unsets the entry rather than storing an empty string', async () => {
+  const { tree, writes } = await settlePage({ value: { workspacePresets: { 'ws-1': 'cordis' } } })
+  pickers(tree)[0].props.onChange({ target: { value: '' } })
+  assert.deepEqual(writes.at(-1), ['mutate', [{ op: 'unset', path: ['workspacePresets', 'ws-1'] }]])
+})
+
+test('a deployment with no Workspaces says so instead of showing an empty list', async () => {
+  const { tree } = await settlePage({ workspaces: [] })
+  assert.match(textOf(tree), /No workspace is registered yet/u)
+  assert.equal(pickers(tree).length, 0)
+})
+
+test('a deployment with no preset roster explains that nothing can be picked', async () => {
+  const { tree } = await settlePage({ presets: false })
+  assert.match(textOf(tree), /No agent preset is available/u)
+  // The Workspace rows still render, so the reason is visible next to them.
+  assert.equal(findBy(tree, (node) => node.props?.className === 'dsh-mini-kit-field').length >= 2, true)
+})
+
+test('a read-only profile disables the pickers too', async () => {
+  const { tree } = await settlePage({ writable: false })
+  assert.equal(pickers(tree).every((node) => node.props.disabled === true), true)
+})
+
+test('the section says an explicit pick still wins, so the default is not mistaken for a lock', async () => {
+  const { tree } = await settlePage()
+  assert.match(textOf(tree), /new-session chip still wins/u)
 })

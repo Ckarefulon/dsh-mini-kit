@@ -57,7 +57,7 @@ test('the live config view follows the reference instead of freezing the boot va
   assert.equal(config.gracefulExitMs, DEFAULTS.gracefulExitMs)
 })
 
-test('apply registers two tools, one command, both timers, and the page policy', () => {
+test('apply registers two tools, one command, every timer, and the page policy', () => {
   const fake = createFakeContext({ sessions: [] })
   apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-apply-'), resumeDelayMs: 5, snapshotEnabled: false })
   assert.deepEqual(
@@ -68,10 +68,10 @@ test('apply registers two tools, one command, both timers, and the page policy',
     fake.commands.map((command) => command.name),
     ['restart'],
   )
-  // tools, commands, resume, snapshots, and the page policy — the first four are
-  // armed unconditionally, each checking its own switch when it fires, because a
-  // Settings toggle must not need a reload.
-  assert.equal(fake.effects.length, 5)
+  // tools, commands, resume, snapshots, workspace presets, and the page policy —
+  // the first five are armed unconditionally, each checking its own switch when
+  // it fires, because a Settings toggle must not need a reload.
+  assert.equal(fake.effects.length, 6)
   // This package ships its own page, so the Host must not also generate one.
   assert.deepEqual(fake.presentations, [{ auto: false }])
 })

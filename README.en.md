@@ -31,6 +31,13 @@ Once installed, **Settings → Mini Kit** (after Plugins in the navigation) is t
 | Restart and resume | Allow restarting · Continue sessions after a restart · What "continue" says · Wait before continuing (s) · Cap on waiting for the current turn (s) |
 | Session overview | Allow listing running sessions |
 | Session-store backups | Automatic backups · Interval (min) · Delay before the first backup (min) · Copies to keep · Time budget per run (s) · Copy content |
+| Workspace default preset | One row per workspace with a picker: follow the global default, or name an agent preset |
+
+**Workspace default preset** answers "this workspace is for that agent": pick a preset and new sessions started there open on it. Three rules keep it from overstepping:
+
+- A preset you pick by hand in the new-session chip **wins** — that is a deliberate choice, and a default has no business overriding it.
+- It applies to **new** sessions only. A resume, a compaction, and a delegated child keep their own composition; their history and ownership are not this default's to change.
+- If the named preset has since been removed or fails to activate, the Session still starts on the global default and one log line records why. A convenience default must never be able to fail a Session's creation.
 
 Turning a switch off means **that capability stops now**, not at the next launch: the tool leaves the model's view for the very next step, `/restart` answers that Settings switched it off, and a timer re-reads the flag on its next tick and does not run.
 
@@ -98,6 +105,7 @@ Everything the page edits is listed above; the table below is the complete field
 | `snapshotCopyContent` | `true` | copy content; `false` records only the file tree |
 | `snapshotDir` | empty | override the snapshot root; empty means `<stateDir>/snapshots` |
 | `snapshotHome` | empty | override the captured store; empty means `$DSH_HOME` or `~/.dsh` |
+| `workspacePresets` | `{}` | workspace id → agent preset id, e.g. `{ "ws-3": "cordis" }`; the Settings page is the intended editor |
 
 The default prompt, in the user's own language:
 

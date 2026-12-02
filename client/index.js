@@ -75,6 +75,13 @@ window.__ModuleLoader__.load({
         'snapshots.budget': '单次时间预算',
         'snapshots.content': '连内容一起拷',
         'snapshots.contentHint': '关掉只记文件清单，占空间极小，但不能直接拿来还原。',
+        'group.workspacePresets': '工作区默认预设',
+        'workspacePresets.hint': '在这里给工作区挑一个 Agent 预设；之后在该工作区新建会话时自动选它。留空则跟随全局默认。',
+        'workspacePresets.empty': '还没有登记任何工作区。',
+        'workspacePresets.followGlobal': '跟随全局默认',
+        'workspacePresets.noPresets': '当前没有可用的 Agent 预设。',
+        'workspacePresets.loading': '正在读取工作区与预设…',
+        'workspacePresets.explicit': '你在新建会话时手动选的预设优先，这里只是默认。',
         'unit.minutes': '分钟',
         'unit.seconds': '秒',
         'unit.copies': '份',
@@ -114,6 +121,13 @@ window.__ModuleLoader__.load({
         'snapshots.budget': 'Time budget per run',
         'snapshots.content': 'Copy content',
         'snapshots.contentHint': 'Off records only the file list: tiny, but not directly restorable.',
+        'group.workspacePresets': 'Workspace default preset',
+        'workspacePresets.hint': 'Pick an agent preset per workspace; new sessions started there select it automatically. Leave it on the global default to follow the deployment.',
+        'workspacePresets.empty': 'No workspace is registered yet.',
+        'workspacePresets.followGlobal': 'Follow the global default',
+        'workspacePresets.noPresets': 'No agent preset is available.',
+        'workspacePresets.loading': 'Reading workspaces and presets…',
+        'workspacePresets.explicit': 'A preset you pick in the new-session chip still wins; this is only the starting point.',
         'unit.minutes': 'min',
         'unit.seconds': 's',
         'unit.copies': 'copies',
@@ -263,6 +277,42 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Read one Remote namespace once and keep the answer.
+     *
+     * Both reads behind the workspace-preset section (`workspaces.list` and
+     * `agentPresets.list`) are opt-in dependencies of this plugin: a profile
+     * without them simply has no Workspaces or no roster to offer, which the
+     * section renders as an explanation rather than as an error.
+     *
+     * @param {object} ctx client context
+     * @param {string} namespace first segment of the Remote namespace
+     * @param {string} method method on it
+     * @returns {{ status: string, value?: unknown, error?: string }}
+     */
+    function useRemoteRead(ctx, namespace, method) {
+      const [result, setResult] = React.useState({ status: 'loading' })
+      React.useEffect(() => {
+        let live = true
+        const remote = ctx.get?.(namespace) ?? ctx.remote?.[namespace]
+        if (remote === undefined || typeof remote[method] !== 'function') {
+          setResult({ status: 'unavailable' })
+          return () => { live = false }
+        }
+        remote[method]().then(
+          (answer) => {
+            if (!live) return
+            if (answer?.ok === true) setResult({ status: 'ready', value: answer.value })
+            else setResult({ status: 'error', error: answer?.error?.message ?? 'failed' })
+          },
+          (error) => { if (live) setResult({ status: 'error', error: String(error?.message ?? error) }) },
+        )
+        return () => { live = false }
+        // The namespace and method are the whole dependency; both are literals here.
+      }, [namespace, method])
+      return result
+    }
+
+    /**
      * One switch, built here rather than copied from a host primitive.
      *
      * A plugin must not import the host's component library: those modules are
@@ -361,6 +411,27 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * A `<select>` that writes on change.
+     *
+     * Native select rather than a custom listbox: the options are a short flat
+     * list of names, keyboard behaviour and screen-reader semantics come free,
+     * and nothing here needs the host's component library (which a plugin must
+     * not import).
+     *
+     * @param {object} props value, options, disabled, and the change handler
+     * @returns {object} the select element
+     */
+    function Select({ label, value, options, disabled, onChange }) {
+      return h('select', {
+        className: 'dsh-mini-kit-select',
+        value,
+        disabled: disabled === true,
+        'aria-label': label,
+        onChange: (event) => { onChange(event.target.value) },
+      }, options.map((option) => h('option', { key: option.value, value: option.value }, option.label)))
+    }
+
+    /**
      * The Mini Kit Settings page.
      *
      * Reads and writes the plugin's own config row through `ctx.configForms`,
@@ -382,13 +453,26 @@ window.__ModuleLoader__.load({
       const disabled = !ready || !state.writable
 
       /**
-       * Write one field and surface a refusal.
+       * Write a field, surfacing a refusal in the page's one note.
        *
        * @param {string} field config key
        * @param {unknown} next new value
        */
       const set = (field, next) => {
         form.set(field, next).then(
+          (ok) => { setFailure(ok !== true) },
+          () => { setFailure(true) },
+        )
+      }
+
+      /**
+       * Apply one path-addressed mutation — the only way to edit one entry of the
+       * `workspacePresets` dictionary without restating its siblings.
+       *
+       * @param {readonly object[]} ops path operations
+       */
+      const mutate = (ops) => {
+        form.mutate(ops).then(
           (ok) => { setFailure(ok !== true) },
           () => { setFailure(true) },
         )
@@ -517,6 +601,80 @@ window.__ModuleLoader__.load({
             disabled: disabled || value.snapshotEnabled === false,
             onChange: (next) => { set('snapshotCopyContent', next) },
           }))),
+
+        h(WorkspacePresetsSection, { ctx, value, disabled, t, mutate }),
+      )
+    }
+
+    /**
+     * Per-Workspace default presets.
+     *
+     * Two independent reads feed one list: the Workspace registry (which
+     * Workspaces exist) and the Agent-preset roster (what may be chosen). Both
+     * are optional services, so each failure is explained in place instead of
+     * collapsing the page — a deployment with no presets is a valid deployment,
+     * and the rest of this page still works there.
+     *
+     * @param {object} props config value, edit gate, copy, and the mutation writer
+     * @returns {object} the section
+     */
+    function WorkspacePresetsSection({ ctx, value, disabled, t, mutate }) {
+      const workspaces = useRemoteRead(ctx, 'workspace', 'list')
+      const presets = useRemoteRead(ctx, 'agentPresets', 'list')
+      const mapping = value.workspacePresets !== null && typeof value.workspacePresets === 'object'
+        && !Array.isArray(value.workspacePresets) ? value.workspacePresets : {}
+
+      /** @type {Array<{ value: string, label: string }>} */
+      const options = [{ value: '', label: t('workspacePresets.followGlobal') }]
+      for (const preset of presets.value?.presets ?? []) {
+        // A broken preset cannot compose a Session, so offering it would only
+        // defer the discovery of that to a failed creation.
+        if (preset.broken !== undefined) continue
+        options.push({ value: preset.id, label: preset.name ?? preset.id })
+      }
+
+      const rows = workspaces.value?.items ?? []
+      const ready = workspaces.status === 'ready' || workspaces.status === 'unavailable'
+
+      return h('section', { className: 'dsh-mini-kit-group' },
+        h('h3', { className: 'dsh-mini-kit-group-title' }, t('group.workspacePresets')),
+        h('p', { className: 'dsh-mini-kit-field-hint' }, t('workspacePresets.hint')),
+        !ready
+          ? h('p', { className: 'dsh-mini-kit-dim' }, t('workspacePresets.loading'))
+          : rows.length === 0
+            ? h('p', { className: 'dsh-mini-kit-dim' }, t('workspacePresets.empty'))
+            : rows.map((workspace) => h('div', {
+              key: String(workspace.workspaceId),
+              className: 'dsh-mini-kit-field',
+            },
+            h('div', { className: 'dsh-mini-kit-field-text' },
+              h('div', { className: 'dsh-mini-kit-field-title' }, workspace.title || String(workspace.path ?? '')),
+              h('div', { className: 'dsh-mini-kit-workspace-path' }, String(workspace.path ?? ''))),
+            h('div', { className: 'dsh-mini-kit-controls' },
+              options.length <= 1
+                ? h('span', { className: 'dsh-mini-kit-unit' }, t('workspacePresets.noPresets'))
+                : h(Select, {
+                  label: workspace.title || String(workspace.path ?? ''),
+                  // An unknown id (a preset that was removed) shows as "follow the
+                  // default" rather than an empty box; the stored value is only
+                  // rewritten when the user picks something.
+                  value: options.some((option) => option.value === mapping[String(workspace.workspaceId)])
+                    ? mapping[String(workspace.workspaceId)]
+                    : '',
+                  options,
+                  disabled: disabled || options.length <= 1,
+                  onChange: (next) => {
+                    // One path op rather than a whole-object set: two Workspaces
+                    // edited in quick succession must not clobber each other, and
+                    // `unset` is what lets a row go back to the global default.
+                    const path = ['workspacePresets', String(workspace.workspaceId)]
+                    mutate(next === ''
+                      ? [{ op: 'unset', path }]
+                      : [{ op: 'set', path, value: next }])
+                  },
+                })),
+          )),
+        h('p', { className: 'dsh-mini-kit-field-hint' }, t('workspacePresets.explicit')),
       )
     }
 
@@ -553,6 +711,17 @@ window.__ModuleLoader__.load({
 .dsh-mini-kit-input:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .dsh-mini-kit-input[data-wide] { width: 260px; }
 .dsh-mini-kit-unit { color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.dsh-mini-kit-select {
+  box-sizing: border-box; max-width: 220px; padding: 4px 8px; font: inherit; font-size: 13px;
+  color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base, transparent);
+  border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 6px;
+}
+.dsh-mini-kit-select:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dsh-mini-kit-select:disabled { opacity: 0.55; }
+.dsh-mini-kit-workspace-path {
+  margin-top: 2px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px;
+}
 .dsh-mini-kit-switch {
   position: relative; flex: none; width: 36px; height: 20px; padding: 0; cursor: pointer;
   background: var(--dsw-alias-border-l2); border: none; border-radius: 999px;
