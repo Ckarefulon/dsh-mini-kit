@@ -291,12 +291,17 @@ window.__ModuleLoader__.load({
      * `inject` list, and a bare `ctx.someService` on a service this plugin did
      * not inject THROWS (`cannot get property "x" without inject`). This plugin
      * injects `slots` only, so every optional dependency here — the settings
-     * forms, the RRemote namespaces, the locale — must be read through `get`
+     * forms, the Remote namespaces, the locale — must be read through `get`
      * with `strict: false`, which is the documented way to ask "is it there?"
      * without making it required.
      *
+     * A Remote namespace is a SERVICE in its own right (`remote.workspace`), not
+     * a property of a `remote` service: `ctx.get('remote').workspace` throws the
+     * same gate error, which is exactly how this page was blanked once. Always
+     * pass the full dotted name here.
+     *
      * @param {object} ctx client context
-     * @param {string} name service name
+     * @param {string} name service name, dots included
      * @returns {any} the service, or undefined when this profile has none
      */
     function service(ctx, name) {
@@ -307,16 +312,21 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** A source that is always empty, so a missing service can still be a hook. */
+    const EMPTY_SOURCE = {
+      getSnapshot: () => ({ items: [], phase: 'ready', state: 'idle', error: null }),
+      subscribe: () => () => {},
+    }
+
     /**
-     * Read one Remote namespace once and keep the answer.
+     * Read one Remote method once and keep the answer.
      *
-     * Both reads behind the workspace-preset section (`workspace.list` and
-     * `agentPresets.list`) are opt-in dependencies of this plugin: a profile
-     * without them simply has no Workspaces or no roster to offer, which the
-     * section renders as an explanation rather than as an error.
+     * The namespace is resolved by its full service name (`remote.agentPresets`),
+     * because that is the unit cordis gates; the namespace object itself is what
+     * carries the generated methods.
      *
      * @param {object} ctx client context
-     * @param {string} namespace Remote namespace name
+     * @param {string} namespace full service name of the Remote namespace
      * @param {string} method method on it
      * @returns {{ status: string, value?: unknown, error?: string }}
      */
@@ -324,22 +334,25 @@ window.__ModuleLoader__.load({
       const [result, setResult] = React.useState({ status: 'loading' })
       React.useEffect(() => {
         let live = true
-        // `ctx.remote` is a service this plugin does not inject, so it is read
-        // through the unchecked accessor; the namespace may also be absent.
-        const remoteService = service(ctx, 'remote')
-        const remote = remoteService?.[namespace]
-        if (remote === undefined || typeof remote[method] !== 'function') {
+        try {
+          const remote = service(ctx, namespace)
+          if (remote === undefined || typeof remote[method] !== 'function') {
+            setResult({ status: 'unavailable' })
+            return () => { live = false }
+          }
+          remote[method]().then(
+            (answer) => {
+              if (!live) return
+              if (answer?.ok === true) setResult({ status: 'ready', value: answer.value })
+              else setResult({ status: 'error', error: answer?.error?.message ?? 'failed' })
+            },
+            (error) => { if (live) setResult({ status: 'error', error: String(error?.message ?? error) }) },
+          )
+        } catch (error) {
+          // A gated or hostile namespace must degrade to "unavailable", never
+          // escape the effect: an exception here blanks the whole settings entry.
           setResult({ status: 'unavailable' })
-          return () => { live = false }
         }
-        remote[method]().then(
-          (answer) => {
-            if (!live) return
-            if (answer?.ok === true) setResult({ status: 'ready', value: answer.value })
-            else setResult({ status: 'error', error: answer?.error?.message ?? 'failed' })
-          },
-          (error) => { if (live) setResult({ status: 'error', error: String(error?.message ?? error) }) },
-        )
         return () => { live = false }
         // The namespace and method are the whole dependency; both are literals here.
       }, [namespace, method])
@@ -660,12 +673,18 @@ window.__ModuleLoader__.load({
      * collapsing the page — a deployment with no presets is a valid deployment,
      * and the rest of this page still works there.
      *
+     * The Workspace list comes from the `workspaces` Client service's own
+     * snapshot (`list`), not from the `remote.workspace` namespace: the service
+     * is already maintained by its owner, keeps its subscription alive across
+     * the page's lifetime, and needs no Remote round trip of our own.
+     *
      * @param {object} props config value, edit gate, copy, and the mutation writer
      * @returns {object} the section
      */
     function WorkspacePresetsSection({ ctx, value, disabled, t, mutate }) {
-      const workspaces = useRemoteRead(ctx, 'workspace', 'list')
-      const presets = useRemoteRead(ctx, 'agentPresets', 'list')
+      const workspaceService = service(ctx, 'workspaces')
+      const workspaceState = useSnapshot(workspaceService?.list ?? EMPTY_SOURCE)
+      const presets = useRemoteRead(ctx, 'remote.agentPresets', 'list')
       const mapping = value.workspacePresets !== null && typeof value.workspacePresets === 'object'
         && !Array.isArray(value.workspacePresets) ? value.workspacePresets : {}
 
@@ -678,8 +697,8 @@ window.__ModuleLoader__.load({
         options.push({ value: preset.id, label: preset.name ?? preset.id })
       }
 
-      const rows = workspaces.value?.items ?? []
-      const ready = workspaces.status === 'ready' || workspaces.status === 'unavailable'
+      const rows = workspaceService === undefined ? [] : (workspaceState.items ?? [])
+      const ready = workspaceService === undefined || workspaceState.phase === 'ready'
 
       return h('section', { className: 'dsh-mini-kit-group' },
         h('h3', { className: 'dsh-mini-kit-group-title' }, t('group.workspacePresets')),

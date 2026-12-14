@@ -198,20 +198,31 @@ function install(options = {}) {
     unset(field) { writes.push(['unset', field]); return Promise.resolve(true) },
     mutate(ops) { writes.push(['mutate', ops]); return Promise.resolve(true) },  }
   const configForms = options.withForms === false ? undefined : { get: () => form }
-  /** Remote namespaces the page may read; absent ones behave like unmounted services. */
-  const remote = {
-    workspace: options.workspaces === false ? undefined : {
-      list: () => Promise.resolve({
-        ok: true,
-        value: {
-          items: options.workspaces ?? [
-            { workspaceId: 'ws-1', path: 'C:\\Work\\Alpha', title: 'Alpha' },
-            { workspaceId: 'ws-2', path: 'C:\\Work\\Beta', title: 'Beta' },
-          ],
-        },
-      }),
-    },
-    agentPresets: options.presets === false ? undefined : {
+  /**
+   * The client services the page may read, keyed by FULL service name.
+   *
+   * `remote.agentPresets` is one such name: a Remote namespace is a service in
+   * its own right, and cordis gates it exactly like any other service. Modelling
+   * it as a property of a `remote` service is what let the blank-panel bug pass
+   * the suite once; the fake must not repeat that mistake.
+   */
+  const services = {}
+  if (options.withForms !== false) services.configForms = configForms
+  if (options.withLocale !== false) services.locale = locale
+  if (options.workspaces !== false) {
+    const items = options.workspaces ?? [
+      { workspaceId: 'ws-1', path: 'C:\\Work\\Alpha', title: 'Alpha' },
+      { workspaceId: 'ws-2', path: 'C:\\Work\\Beta', title: 'Beta' },
+    ]
+    services.workspaces = {
+      list: {
+        getSnapshot: () => ({ items, phase: 'ready', state: 'idle', error: null }),
+        subscribe: () => () => {},
+      },
+    }
+  }
+  if (options.presets !== false) {
+    services['remote.agentPresets'] = {
       list: () => Promise.resolve({
         ok: true,
         value: {
@@ -222,7 +233,7 @@ function install(options = {}) {
           ],
         },
       }),
-    },
+    }
   }
   const ctx = {
     effect(callback) {
@@ -259,15 +270,11 @@ function install(options = {}) {
     },
   }
   /**
-   * @param {string} name service name
+   * @param {string} name full service name
    * @returns {unknown} the service this fake profile provides, if any
    */
   function lookup(name) {
-    if (name === 'locale') return locale
-    if (name === 'configForms') return configForms
-    // `remote` is the service; each Remote namespace hangs off it as a property.
-    if (name === 'remote') return Object.keys(remote).length === 0 ? undefined : remote
-    return undefined
+    return services[name]
   }
   /**
    * A direct property read must go through the same gate as `get(name)`.
@@ -275,8 +282,13 @@ function install(options = {}) {
    * Defined with `defineProperty` rather than `Object.assign`: an accessor copied
    * by assignment is INVOKED at copy time, which would make this fake throw while
    * building itself instead of when the bundle reads the property.
+   *
+   * `remote` is deliberately present as a gate-only property: reading it is
+   * allowed by cordis, but reading a NAMESPACE off it (`ctx.remote.workspace`)
+   * is what throws, and that is modelled below by not putting `remote` in the
+   * service table at all.
    */
-  for (const name of ['configForms', 'remote', 'locale']) {
+  for (const name of ['configForms', 'locale', 'remote']) {
     Object.defineProperty(ctx, name, {
       get() { return ctx.get(name) },
       enumerable: true,
