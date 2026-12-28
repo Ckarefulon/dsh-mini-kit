@@ -76,22 +76,29 @@ test('apply registers two tools, one command, every timer, and the page policy',
   assert.deepEqual(fake.presentations, [{ auto: false }])
 })
 
-test('a switched-off capability stays registered but refuses at the step boundary', async () => {
-  const fake = createFakeContext({ sessions: [] })
+test('a switched-off capability is hidden from every Agent and refuses at the step boundary', async () => {
+  const fake = createFakeContext({
+    sessions: [{ id: 's1', running: true, cwd: 'C:\\Work\\Alpha', title: 'Fix the login page' }],
+    workspaces: [{ path: 'C:\\Work\\Alpha', title: 'Alpha' }],
+  })
   let restartOn = true
   apply(fake.ctx, { stateDir: stateDir('dsh-mini-kit-switch-'), restartEnabled: { get: () => restartOn } })
-  const when = fake.toolOptions.get('restart_dsh').when
-  assert.equal(when(), true)
+  const s1 = fake.agentById.get('s1')
+  // s1 existed when the plugin loaded, so it already has its set.
+  assert.deepEqual(fake.visibleTools(s1), ['list_running_sessions', 'restart_dsh'])
   restartOn = false
-  assert.equal(when(), false, 'the tool must vanish from the next step')
+  await fake.ctx.emit('loader/volatile-update', [['restartEnabled']])
+  assert.deepEqual(fake.visibleTools(s1), ['list_running_sessions'], 'the tool must vanish from the next step')
 
   let sessionsOn = true
   const gated = createFakeContext({ sessions: [] })
   apply(gated.ctx, { stateDir: stateDir('dsh-mini-kit-switch2-'), listSessionsEnabled: { get: () => sessionsOn } })
-  const listWhen = gated.toolOptions.get('list_running_sessions').when
-  assert.equal(listWhen(), true)
+  const fresh = { id: 's2', session: { id: 's2' } }
+  await gated.ctx.emit('agent/created', { agent: fresh, source: 'startup' })
+  assert.deepEqual(gated.visibleTools(fresh), ['list_running_sessions', 'restart_dsh'])
   sessionsOn = false
-  assert.equal(listWhen(), false)
+  await gated.ctx.emit('loader/volatile-update', [['listSessionsEnabled']])
+  assert.deepEqual(gated.visibleTools(fresh), ['restart_dsh'])
 
   const [command] = fake.commands
   const refused = await command.handler({})

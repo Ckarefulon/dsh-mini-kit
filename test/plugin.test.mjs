@@ -46,7 +46,7 @@ function setup(options = {}) {
         : { supported: true, appExe: 'C:\\app\\DeepSeek Harness.exe', mainPid: 1, hostPid: 2 },
     launch: () => ({ ok: true, message: 'stub' }),
   })
-  registerTools(fake.ctx, { index: createSessionIndex(fake.ctx), restarter })
+  registerTools(fake.ctx, { index: createSessionIndex(fake.ctx), restarter, config: options.config })
   registerCommands(fake.ctx, { restarter })
   return { fake, restarter }
 }
@@ -57,6 +57,9 @@ test('both tools are one line, take no parameters, and return text', () => {
     fake.tools.map((tool) => tool.name),
     TOOL_NAMES,
   )
+  // Both definitions are contributed through one live registry, not registered
+  // as unscoped `tools.register()` calls.
+  assert.deepEqual(fake.directTools, [])
   for (const tool of fake.tools) {
     assert.equal(tool.description.includes('\n'), false, `${tool.name} description must be one line`)
     assert.ok(tool.description.length <= 90, `${tool.name} description is too long to be free: ${tool.description.length}`)
@@ -97,6 +100,58 @@ test('restart_dsh reports the restart plan and passes the caller through', async
   const text = await restart.execute({}, { agent: { id: 's1' }, signal: new AbortController().signal })
   assert.match(text, /DSH will restart as soon as this turn ends/u)
   assert.match(text, /Alpha \/ Fix the login page/u)
+})
+
+test('an Agent sees both tools by default, and only the ones its switches allow', async () => {
+  const { fake } = setup()
+  const agent = { id: 'a1', session: { id: 'a1' } }
+  await fake.ctx.emit('agent/created', { agent, source: 'startup' })
+  assert.deepEqual(fake.visibleTools(agent), TOOL_NAMES)
+  // Unscoped view lists every registered definition so restrictions can name them.
+  assert.deepEqual(fake.ctx.tools.getAll().map((tool) => tool.name), TOOL_NAMES)
+
+  // A new Agent inherits the current switches at creation.
+  const gated = setup({ config: { listSessionsEnabled: false } })
+  const gatedAgent = { id: 'a2', session: { id: 'a2' } }
+  await gated.fake.ctx.emit('agent/created', { agent: gatedAgent, source: 'startup' })
+  assert.deepEqual(gated.fake.visibleTools(gatedAgent), ['restart_dsh'])
+})
+
+test('existing Agents pick up a live Settings toggle on the next volatile update', async () => {
+  let listOn = true
+  let restartOn = true
+  const fake = createFakeContext({ sessions: [] })
+  const index = createSessionIndex(fake.ctx)
+  const restarter = { restart: async () => ({ ok: true, rows: [], message: 'stub' }) }
+  registerTools(fake.ctx, {
+    index,
+    restarter,
+    config: {
+      get listSessionsEnabled() { return listOn },
+      get restartEnabled() { return restartOn },
+    },
+  })
+  const agent = { id: 'a1', session: { id: 'a1' } }
+  await fake.ctx.emit('agent/created', { agent, source: 'startup' })
+  assert.deepEqual(fake.visibleTools(agent), TOOL_NAMES)
+
+  listOn = false
+  await fake.ctx.emit('loader/volatile-update', [['listSessionsEnabled']])
+  assert.deepEqual(fake.visibleTools(agent), ['restart_dsh'], 'the tool must vanish from the next step')
+
+  restartOn = false
+  await fake.ctx.emit('loader/volatile-update', [['restartEnabled']])
+  assert.deepEqual(fake.visibleTools(agent), [], 'both switched off: the Agent sees neither')
+})
+
+test('a tool whose switch is off refuses a direct call even if it was captured earlier', async () => {
+  let restartOn = true
+  const { fake } = setup({
+    config: { get restartEnabled() { return restartOn } },
+  })
+  const restart = fake.tools.find((tool) => tool.name === 'restart_dsh')
+  restartOn = false
+  await assert.rejects(() => restart.execute({}, {}), /switched off in Settings/u)
 })
 
 test('the slash command is registered under the documented name', async () => {

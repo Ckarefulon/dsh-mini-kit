@@ -29,9 +29,18 @@ const WORKSPACE_PATH = 'C:\\Work\\Alpha'
 function setup(options = {}) {
   /** @type {Array<{ agent: any, preset: string }>} */
   const selections = []
+  // The 0.4.0 Workspace shape: the entity names its default environment and has
+  // no `path`; `registry.environments.mainDirectory(id)` resolves the directory.
+  const environments = new Map([['env-1', WORKSPACE_PATH]])
   const services = {
     workspaceRegistry: {
-      list: () => [{ id: 'ws-1', path: WORKSPACE_PATH, title: 'Alpha' }],
+      list: () => [{ id: 'ws-1', defaultEnvironmentId: 'env-1', title: 'Alpha' }],
+      environments: {
+        mainDirectory: (id) => {
+          if (!environments.has(id)) throw new Error(`environment "${id}" is unknown`)
+          return environments.get(id)
+        },
+      },
     },
   }
   if (options.presetService !== false) {
@@ -170,6 +179,23 @@ test('installing hands back a disposer that stops the listener', async () => {
   const { fake, agent, presetDefaults, selections } = setup()
   const dispose = presetDefaults.install()
   dispose()
+  await fake.ctx.emit('agent/created', { agent, source: 'startup' })
+  await settle()
+  assert.deepEqual(selections, [])
+})
+
+test('the workspace directory is resolved through the default environment, never workspace.path', () => {
+  const { fake, presetDefaults } = setup()
+  assert.deepEqual(presetDefaults.workspaceFor(WORKSPACE_PATH), { id: 'ws-1', path: WORKSPACE_PATH, title: 'Alpha' })
+  // The fake entity has no `path`; if the code still read it the result would be null.
+  const [entity] = fake.services.workspaceRegistry.list()
+  assert.equal('path' in entity, false)
+})
+
+test('a registry without an environments table leaves the Session alone instead of throwing', async () => {
+  const { fake, agent, presetDefaults, selections } = setup()
+  delete fake.services.workspaceRegistry.environments
+  presetDefaults.install()
   await fake.ctx.emit('agent/created', { agent, source: 'startup' })
   await settle()
   assert.deepEqual(selections, [])

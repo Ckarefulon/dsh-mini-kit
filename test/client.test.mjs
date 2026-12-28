@@ -201,10 +201,11 @@ function install(options = {}) {
   /**
    * The client services the page may read, keyed by FULL service name.
    *
-   * `remote.agentPresets` is one such name: a Remote namespace is a service in
-   * its own right, and cordis gates it exactly like any other service. Modelling
-   * it as a property of a `remote` service is what let the blank-panel bug pass
-   * the suite once; the fake must not repeat that mistake.
+   * `remote:agentPresets` is one such key: a Remote namespace is a service in
+   * its own right, and cordis gates it exactly like any other service (4.3 still
+   * normalizes the older dotted spelling; the colon form is the one that
+   * survives). Modelling it as a property of a `remote` service is what let the
+   * blank-panel bug pass the suite once; the fake must not repeat that mistake.
    */
   const services = {}
   if (options.withForms !== false) services.configForms = configForms
@@ -222,7 +223,7 @@ function install(options = {}) {
     }
   }
   if (options.presets !== false) {
-    services['remote.agentPresets'] = {
+    services['remote:agentPresets'] = {
       list: () => Promise.resolve({
         ok: true,
         value: {

@@ -54,10 +54,12 @@ export function createFakeContext(options = {}) {
   const disposers = []
 
   const tools = []
+  /** Every `ctx.tools.register()` call, in order (the unscoped view also lists included sources). */
+  const directTools = []
+  /** Live sources added through `ctx.tools.include()`, consulted per Agent. */
+  const toolIncludes = []
   const commands = []
   const effects = []
-  /** Step-time activation conditions, by tool name. */
-  const toolOptions = new Map()
   /** Service names each `ctx.inject` call asked for. */
   const injections = []
   /** `settings.configure` calls, so a test can assert the page policy. */
@@ -93,18 +95,40 @@ export function createFakeContext(options = {}) {
     })
   }
 
+  /**
+   * Workspace records in the 0.4.0 shape: the entity names its default
+   * environment and carries no `path`; the registry's `environments` table
+   * resolves the directory. Fixtures are written as `{ path, title }` and
+   * turned into that shape here, so code that still reads `workspace.path`
+   * sees `undefined` exactly as it would on 0.4.0.
+   */
+  const workspaceRecords = (options.workspaces ?? []).map((workspace, index) => ({
+    id: workspace.id ?? `ws-${index + 1}`,
+    defaultEnvironmentId: workspace.environmentId ?? `env-${index + 1}`,
+    title: workspace.title ?? '',
+    path: workspace.path,
+  }))
+  const environmentsById = new Map(workspaceRecords.map((record) => [record.defaultEnvironmentId, record.path]))
+
   const services = {
     sessionProjections: {
-      snapshot(session) {
+      getProjections(session) {
         return { asOfSeq: 1, values: { title: titles.get(session.id) ?? null } }
       },
     },
     workspaceRegistry: {
       list() {
-        return (options.workspaces ?? []).map((workspace) => ({
-          path: workspace.path,
-          title: workspace.title ?? '',
+        return workspaceRecords.map((record) => ({
+          id: record.id,
+          defaultEnvironmentId: record.defaultEnvironmentId,
+          title: record.title,
         }))
+      },
+      environments: {
+        mainDirectory(id) {
+          if (!environmentsById.has(id)) throw new Error(`environment "${id}" is unknown`)
+          return environmentsById.get(id)
+        },
       },
     },
     settings: {
@@ -143,12 +167,43 @@ export function createFakeContext(options = {}) {
       },
     },
     tools: {
-      register(definition, options = {}) {
+      register(definition) {
+        directTools.push(definition)
         tools.push(definition)
-        toolOptions.set(definition.name, options)
         const disposer = () => {}
         disposers.push(disposer)
         return disposer
+      },
+      /**
+       * `ctx.tools.include(source)`: the source keeps ownership and is asked
+       * again for every query, the unscoped one included.
+       */
+      include(source) {
+        for (const definition of source.getAll()) {
+          if (tools.some((tool) => tool.name === definition.name)) {
+            throw new Error(`tool "${definition.name}" is already registered`)
+          }
+          tools.push(definition)
+        }
+        const entry = { source }
+        toolIncludes.push(entry)
+        const disposer = () => {
+          const at = toolIncludes.indexOf(entry)
+          if (at !== -1) toolIncludes.splice(at, 1)
+        }
+        disposers.push(disposer)
+        return disposer
+      },
+      /**
+       * The entries one viewing scope sees, as `ToolStep.capture(ctx.tools, agent)`
+       * reads them: direct registrations plus every included source asked for
+       * that Agent.
+       */
+      getAll(scope) {
+        return [...directTools, ...toolIncludes.flatMap((entry) => entry.source.getAll(scope))]
+      },
+      get(name, scope) {
+        return this.getAll(scope).find((tool) => tool.name === name)
       },
     },
     commands: {
@@ -177,7 +232,12 @@ export function createFakeContext(options = {}) {
       for (const name of names) {
         if (services[name] === undefined) return
       }
-      return callback(ctx)
+      // Cordis hands the callback a context that exposes the injected services
+      // as properties (`child.settings`), not only through `get`.
+      const child = Object.create(ctx)
+      child.get = (name, strict) => (name in child ? child[name] : ctx.get(name, strict))
+      for (const name of names) child[name] = services[name]
+      return callback(child)
     },
     /**
      * Event subscription. Listeners are recorded so a test can drive the event
@@ -200,6 +260,16 @@ export function createFakeContext(options = {}) {
     },
     /** @param {string} name @param {...unknown} args */
     async emit(name, ...args) {
+      // DSH's agent registry lists a created Agent from its announcement on, and
+      // stops listing it once disposed. Mirror that so per-Agent tool sets and
+      // `ctx.agents.list()` stay in agreement.
+      if (name === 'agent/created') {
+        const agent = args[0]?.agent
+        if (agent !== undefined && agent !== null && !agentById.has(agent.id)) agentById.set(agent.id, agent)
+      } else if (name === 'agent/disposed') {
+        const agent = args[0]?.agent
+        if (agent !== undefined && agent !== null) agentById.delete(agent.id)
+      }
       for (const listener of [...(events.get(name) ?? [])]) await listener(...args)
     },
     get(name) {
@@ -215,7 +285,16 @@ export function createFakeContext(options = {}) {
   ctx.fiber = { uid: 'fake-fiber' }
 
   return {
-    ctx, tools, toolOptions, commands, effects, disposers, cancels, followups,
+    ctx, tools, directTools, commands, effects, disposers, cancels, followups,
     sessionById, agentById, services, injections, presentations,
+    /**
+     * Tool names one Agent may see right now.
+     *
+     * @param {object} agent
+     * @returns {string[]}
+     */
+    visibleTools(agent) {
+      return ctx.tools.getAll(agent).map((tool) => tool.name)
+    },
   }
 }

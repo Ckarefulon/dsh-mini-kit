@@ -1,6 +1,6 @@
 {
   "name": "dsh-mini-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A small, open-ended kit of controls over DeepSeek Harness: restart the desktop app and continue the sessions that were running, list what is running now, and keep rolling snapshots of the session store.",
   "type": "module",
   "license": "MIT",
@@ -38,7 +38,8 @@
   ],
   "icon": "./icon.svg",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.0.0",
+    "dsh": ">=0.4.0-rc.1 <0.5.0-0"
   },
   "scripts": {
     "test": "node test/all.mjs"
@@ -59,9 +60,6 @@
     "description": "A growing set of controls over DSH itself: restart and resume, session overview, session-store snapshots."
   },
   "dsh": {
-    "engines": {
-      "dsh": ">=0.2.0-rc.2"
-    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },

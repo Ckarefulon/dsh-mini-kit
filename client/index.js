@@ -321,12 +321,13 @@ window.__ModuleLoader__.load({
     /**
      * Read one Remote method once and keep the answer.
      *
-     * The namespace is resolved by its full service name (`remote.agentPresets`),
+     * The namespace is resolved by its full service key (`remote:agentPresets`),
      * because that is the unit cordis gates; the namespace object itself is what
-     * carries the generated methods.
+     * carries the generated methods. Cordis 4.3 still normalizes the older
+     * dotted spelling, but the colon form is the one that survives.
      *
      * @param {object} ctx client context
-     * @param {string} namespace full service name of the Remote namespace
+     * @param {string} namespace full service key of the Remote namespace
      * @param {string} method method on it
      * @returns {{ status: string, value?: unknown, error?: string }}
      */
@@ -684,7 +685,7 @@ window.__ModuleLoader__.load({
     function WorkspacePresetsSection({ ctx, value, disabled, t, mutate }) {
       const workspaceService = service(ctx, 'workspaces')
       const workspaceState = useSnapshot(workspaceService?.list ?? EMPTY_SOURCE)
-      const presets = useRemoteRead(ctx, 'remote.agentPresets', 'list')
+      const presets = useRemoteRead(ctx, 'remote:agentPresets', 'list')
       const mapping = value.workspacePresets !== null && typeof value.workspacePresets === 'object'
         && !Array.isArray(value.workspacePresets) ? value.workspacePresets : {}
 

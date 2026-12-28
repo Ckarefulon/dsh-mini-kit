@@ -66,6 +66,32 @@ test('missing optional services degrade instead of throwing', () => {
   assert.equal(row.workspace, 'Alpha')
 })
 
+test('a Workspace without an environments table falls back to the directory name instead of throwing', () => {
+  // 0.4.0 moved the directory off the Workspace entity: a record without a
+  // resolvable default environment has no directory, so the cwd fallback wins.
+  const fake = createFakeContext({
+    sessions: [{ id: 's1', running: true, cwd: ALPHA, title: null }],
+    workspaces: [{ path: ALPHA, title: 'Alpha' }],
+  })
+  delete fake.services.workspaceRegistry.environments
+  const [row] = createSessionIndex(fake.ctx).runningUserRows()
+  assert.equal(row.workspace, 'Alpha')
+})
+
+test('a Workspace whose default environment cannot be resolved is skipped, not fatal', () => {
+  const fake = createFakeContext({
+    sessions: [{ id: 's1', running: true, cwd: ALPHA, title: 'Fix' }],
+    workspaces: [{ id: 'ws-1', path: ALPHA, title: 'Alpha' }],
+  })
+  // A stale defaultEnvironmentId makes mainDirectory throw (EnvironmentUnknownError).
+  fake.services.workspaceRegistry.environments.mainDirectory = () => {
+    throw new Error('environment "env-gone" is unknown')
+  }
+  const [row] = createSessionIndex(fake.ctx).runningUserRows()
+  assert.equal(row.workspace, 'Alpha')
+  assert.equal(row.title, 'Fix')
+})
+
 test('formatRow keeps the workspace / session shape the tool documents', () => {
   assert.equal(formatRow({ workspace: 'Alpha', title: 'Fix it', id: 's1' }), 'Alpha / Fix it')
   assert.equal(formatRow({ workspace: null, title: 'Fix it', id: 's1' }), 'unknown / Fix it')
